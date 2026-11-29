@@ -111,6 +111,18 @@ func TestPostgresProjectCommands(t *testing.T) {
 		require.NoError(t, e)
 		projectClient, e := remote.NewProjectRuntime(endpoint, &http.Client{Timeout: time.Second})
 		require.NoError(t, e)
+		t.Run(mode+"_cell_restore", func(t *testing.T) {
+			cell, err := client.CreateCell(admin, jobdb.CreateCellRequest{TenantID: first.Project.ID, Name: mode + "-restore", Repo: "example.test/" + mode + "-restore"})
+			require.NoError(t, err)
+			key := jobdb.CellKey{TenantID: first.Project.ID, CellID: cell.ID}
+			retired, err := client.RetireCell(admin, jobdb.RetireCellRequest{CellKey: key, IfMatch: fmt.Sprintf("%q", cell.Revision)})
+			require.NoError(t, err)
+			require.Equal(t, jobdb.CellRetired, retired.State)
+			restored, err := projectClient.RestoreCell(admin, jobdb.RestoreCellRequest{CellKey: key, IfMatch: fmt.Sprintf("%q", retired.Revision)})
+			require.NoError(t, err)
+			require.Equal(t, jobdb.CellActive, restored.State)
+			require.Nil(t, restored.RetiredAt)
+		})
 		_, e = projectClient.CreateProject(ctx, jobdb.CreateProjectRequest{Name: "denied", RequestID: mode})
 		require.ErrorIs(t, e, jobdb.ErrProjectAccessDenied)
 		cancel()

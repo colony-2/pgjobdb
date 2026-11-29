@@ -209,6 +209,10 @@ func (r *tenantNamespacedRuntime) prefixTenant(tenantID string) string {
 	return r.prefix + tenantID
 }
 
+func (r *tenantNamespacedRuntime) FixtureProjectID(tenantID string) string {
+	return r.prefixTenant(tenantID)
+}
+
 func (r *tenantNamespacedRuntime) stripTenant(tenantID string) string {
 	if r.projects != nil {
 		r.projectMu.Lock()
@@ -372,26 +376,14 @@ func (r *tenantNamespacedRuntime) RetireCell(ctx context.Context, req jobdb.Reti
 	return
 }
 
-func (r *tenantNamespacedRuntime) ArchiveCell(ctx context.Context, req jobdb.ArchiveCellRequest) (jobdb.Cell, error) {
-	return r.setCellArchived(ctx, req, true)
-}
-
-func (r *tenantNamespacedRuntime) UnarchiveCell(ctx context.Context, req jobdb.ArchiveCellRequest) (jobdb.Cell, error) {
-	return r.setCellArchived(ctx, req, false)
-}
-
-func (r *tenantNamespacedRuntime) setCellArchived(ctx context.Context, req jobdb.ArchiveCellRequest, archived bool) (jobdb.Cell, error) {
-	backend, ok := r.runtime.(jobdb.CellArchiveRuntime)
+func (r *tenantNamespacedRuntime) RestoreCell(ctx context.Context, req jobdb.RestoreCellRequest) (jobdb.Cell, error) {
+	backend, ok := r.runtime.(jobdb.CellRestoreRuntime)
 	if !ok {
-		return jobdb.Cell{}, jobdb.ErrCellArchiveUnsupported
+		return jobdb.Cell{}, jobdb.ErrCellRestoreUnsupported
 	}
 	ctx = r.prefixContext(ctx)
 	req.TenantID = r.prefixTenant(req.TenantID)
-	apply := backend.UnarchiveCell
-	if archived {
-		apply = backend.ArchiveCell
-	}
-	cell, err := apply(ctx, req)
+	cell, err := backend.RestoreCell(ctx, req)
 	cell.TenantID = r.stripTenant(cell.TenantID)
 	return cell, err
 }

@@ -1,5 +1,6 @@
 """Bounded evidence/failure tests, plus generation of current-candidate loader fixtures."""
 import importlib.util
+from itertools import product
 import json
 import os
 import re
@@ -79,7 +80,7 @@ class EvidenceTests(NativeRunnerSimulation):
                 kwargs['stdout'].write(json.dumps({'Test':'TestLocal', 'Action':'pass'})+'\n')
             elif '-test.list=.' in argv:
                 kwargs['stdout'].write('TestLocal\nTestPostgresConsumerGoalsCommands\nTestPostgresProjectCommands\nTestPostgresResourceBackoffMigrationCommands\n')
-            elif argv[0] != 'python3':
+            elif '-test.v=test2json' in argv:
                 observed.append(kwargs['env'])
             return 0
         with patch.dict(os.environ, ROOT=str(source), LANG='C', LC_ALL='C'), patch.object(verify, 'execute', side_effect=command):
@@ -137,6 +138,15 @@ class EvidenceTests(NativeRunnerSimulation):
         record = json.loads((self.root / 'service_free.json').read_text())
         self.assertEqual(record['status'], 'failed')
         self.assertIn('scratch cleanup failure', record['error'])
+
+    def test_explicit_scratch_does_not_fall_back(self):
+        with patch.dict(os.environ, TMPDIR=str(self.root / 'absent')), \
+             patch.object(verify, 'execute') as execute:
+            verify.run('conformance')
+        execute.assert_not_called()
+        record = json.loads((self.root / 'conformance.json').read_text())
+        self.assertEqual(record['status'], 'failed')
+        self.assertIn(str(self.root / 'absent'), record['error'])
 
     def test_detached_daemon_is_stopped_and_reaped(self):
         marker = self.root / 'daemon.pid'
@@ -255,7 +265,7 @@ class SelectionTests(NativeRunnerSimulation):
         self.assertEqual(set(free) | set(runtime), set(names))
         self.assertFalse(set(free) & set(runtime))
         names = ['TestPostgresRuntimeConformance', 'TestWorkflowRuntimeConformance',
-                 'TestOther'] + sorted(verify.REQUIRED_CONSUMER | verify.REQUIRED_GOALS | verify.REQUIRED_PROJECT_RUNTIME | verify.REQUIRED_RESOURCE | verify.REQUIRED_ARCHIVE_RUNTIME)
+                 'TestOther'] + sorted(verify.REQUIRED_CONSUMER | verify.REQUIRED_GOALS | verify.REQUIRED_PROJECT_RUNTIME | verify.REQUIRED_RESOURCE | verify.REQUIRED_CELL_RUNTIME)
         conf = verify.select_tests(verify.INTEGRATION, names, 'conformance')
         runtime = verify.select_tests(verify.INTEGRATION, names, 'runtime')
         self.assertEqual(set(conf) | set(runtime), set(names))
@@ -265,7 +275,7 @@ class SelectionTests(NativeRunnerSimulation):
         self.assertIn(verify.COMMAND, verify.select_packages(PACKAGES, 'service_free'))
 
     def test_required_goal_and_conversion_outcomes(self):
-        for package, required in ((verify.INTEGRATION, verify.REQUIRED_CONSUMER | verify.REQUIRED_GOALS | verify.REQUIRED_PROJECT_RUNTIME | verify.REQUIRED_RESOURCE | verify.REQUIRED_ARCHIVE_RUNTIME),
+        for package, required in ((verify.INTEGRATION, verify.REQUIRED_CONSUMER | verify.REQUIRED_GOALS | verify.REQUIRED_PROJECT_RUNTIME | verify.REQUIRED_RESOURCE | verify.REQUIRED_CELL_RUNTIME),
                                   (verify.PREFIX+'pkg/pgjobdb/installer', verify.REQUIRED_INSTALLER | verify.REQUIRED_RESOURCE_INSTALLER | verify.REQUIRED_ARCHIVE_INSTALLER),
                                   (verify.PROJECTS, verify.REQUIRED_PROJECTS),
                                   (verify.ENGINE_CONFORMANCE_PACKAGE, verify.REQUIRED_RETRY_HISTORY)):
@@ -357,8 +367,8 @@ class SelectionTests(NativeRunnerSimulation):
                                           {'Test':name, 'Action':'skip'}],
                                          [name.split('/')[0]])
 
-    def test_required_archive_and_lease_cases(self):
-        for parent, children in (verify.REQUIRED_ARCHIVE_CHILDREN | verify.REQUIRED_LEASE_CHILDREN).items():
+    def test_required_archive_lifecycle_and_lease_cases(self):
+        for parent, children in (verify.REQUIRED_ARCHIVE_CHILDREN | verify.REQUIRED_LIFECYCLE_CHILDREN | verify.REQUIRED_LEASE_CHILDREN).items():
             events = [{'Test': name, 'Action': 'pass'} for name in (parent, *(parent + '/' + child for child in children))]
             self.assertEqual(len(verify.validate_outcomes(events, [parent])), len(events))
             for index in range(1, len(events)):
@@ -367,6 +377,17 @@ class SelectionTests(NativeRunnerSimulation):
                 for action in ('fail', 'skip'):
                     with self.assertRaisesRegex(ValueError, 'did not pass'):
                         verify.validate_outcomes(events[:index] + [dict(events[index], Action=action)] + events[index+1:], [parent])
+
+    def test_both_http_families_require_each_action_and_removed_route(self):
+        paths = set(verify.REQUIRED_LIFECYCLE_CHILDREN['TestPostgresCellLifecycleHTTP'])
+        for family in ('tenants', 'projects'):
+            for action in ('retire', 'restore'):
+                for case in ('quoted_space_in_tag', 'well_formed_stale_tag'):
+                    self.assertIn(f'{family}/strong_preconditions/{action}/{case}', paths)
+                for case in ('missing_read_grant', 'missing_action_grant', 'hidden_cell'):
+                    self.assertIn(f'{family}/authorization/{action}/{case}', paths)
+            for action in ('archive', 'unarchive'):
+                self.assertIn(f'{family}/archive_routes_absent/{action}', paths)
 
     def test_required_lease_drift_tests_cannot_be_omitted(self):
         installer = verify.PREFIX + 'pkg/pgjobdb/installer'
@@ -391,6 +412,7 @@ class SelectionTests(NativeRunnerSimulation):
                 def command(argv, log, **kwargs):
                     if argv[:2] == ['go', 'list']: kwargs['stdout'].write(verify.INTEGRATION + '\n')
                     elif argv[0] == 'go' and argv[1] in ('build', 'test'): Path(argv[argv.index('-o')+1]).touch()
+                    elif argv[:2] == ['go', 'clean']: pass
                     elif '-test.list=.' in argv: kwargs['stdout'].write('\n'.join(names))
                     elif argv[:3] == ['go', 'tool', 'test2json']:
                         kwargs['stdout'].write(''.join(json.dumps(e) + '\n' for e in pending))
@@ -416,6 +438,65 @@ class SelectionTests(NativeRunnerSimulation):
                 self.assertEqual(len(record['test_exit_codes'][verify.INTEGRATION]), 2)
                 if bad_batch is None:
                     self.assertEqual(len(record['tests'][verify.INTEGRATION]), len(names))
+
+    def test_native_binaries_build_before_private_caches_are_reclaimed(self):
+        for behavior, cleanup_exit in product(('service_free', 'runtime'), (0, 1)):
+            with self.subTest(behavior=behavior, cleanup_exit=cleanup_exit), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / 'go.mod').write_text('module fixture')
+                (root / 'go.sum').write_text('')
+                packages = [verify.INTEGRATION, verify.ENGINE_CONFORMANCE_PACKAGE]
+                binaries, stages = [], []
+
+                def command(argv, log, **kwargs):
+                    if argv[0] == 'python3':
+                        self.assertEqual(behavior, 'service_free')
+                    elif argv[:2] == ['go', 'list']:
+                        kwargs['stdout'].write('\n'.join(packages) + '\n')
+                    elif argv[:2] in (['go', 'build'], ['go', 'test']):
+                        out = Path(argv[argv.index('-o') + 1])
+                        out.touch()
+                        self.assertEqual(Path(kwargs['env']['TMPDIR']), out.parent)
+                        if argv[1] == 'test':
+                            binaries.append(out)
+                            stages.append('compile')
+                    elif argv[:2] == ['go', 'clean']:
+                        self.assertEqual(argv, ['go', 'clean', '-cache', '-modcache'])
+                        self.assertEqual(len(binaries), len(packages))
+                        for binary in binaries:
+                            self.assertTrue(binary.is_file())
+                        self.assertEqual(Path(kwargs['env']['GOCACHE']), binaries[0].parent / 'cache')
+                        self.assertEqual(Path(kwargs['env']['GOMODCACHE']), binaries[0].parent / 'modules')
+                        stages.append('clean')
+                        return cleanup_exit
+                    elif '-test.list=.' in argv:
+                        self.assertIn('clean', stages)
+                        stages.append('enumerate')
+                        kwargs['stdout'].write('TestCase\n')
+                    elif argv[:3] == ['go', 'tool', 'test2json']:
+                        kwargs['stdout'].write('{"Test":"TestCase","Action":"pass"}\n')
+                    else:
+                        self.assertIn('clean', stages)
+                        if 'test' in stages:
+                            self.assertFalse(binaries[0].exists())
+                        kwargs['stdout'].write('--- PASS: TestCase (0.01s)\n')
+                        stages.append('test')
+                    return 0
+
+                with patch.dict(os.environ, ROOT=tmp, OUTBOX=tmp), patch.object(verify, 'execute', side_effect=command), \
+                     patch.object(verify, 'select_packages', return_value=packages), \
+                     patch.object(verify, 'select_tests', return_value=['TestCase']):
+                    verify.run(behavior)
+                record = json.loads((root / (behavior + '.json')).read_text())
+                if cleanup_exit:
+                    self.assertEqual(record['status'], 'failed')
+                    self.assertIn('cache cleanup failed', record['error'])
+                    self.assertEqual(stages, ['compile', 'compile', 'clean'])
+                else:
+                    self.assertEqual(record['status'], 'passed')
+                    self.assertEqual(stages, ['compile', 'compile', 'clean', 'enumerate', 'test', 'enumerate', 'test'])
+                    self.assertEqual([sample['stage'] for sample in record['scratch_space']],
+                                     ['scratch_parent', 'before_build', 'before_cache_cleanup', 'before_native_tests'])
 
     def test_focused_failure_affects_behavior(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -447,6 +528,7 @@ class SelectionTests(NativeRunnerSimulation):
                     elif argv[:2]==['go','test']:
                         if phase=='compile': return 1
                         Path(argv[argv.index('-o')+1]).touch()
+                    elif argv[:2]==['go','clean']: pass
                     elif '-test.list=.' in argv: kwargs['stdout'].write('TestLocal\nTestPostgresConsumerGoalsCommands\nTestPostgresProjectCommands\nTestPostgresResourceBackoffMigrationCommands\n')
                     elif argv[:3]==['go','tool','test2json']: kwargs['stdout'].write(json.dumps({'Test':'TestLocal','Action':'fail'})+'\n')
                     elif phase=='launch': raise OSError('forced launch failure')

@@ -16,8 +16,10 @@ import (
 	"github.com/colony-2/jobdb/pkg/jobdb/configuration"
 	runtimecore "github.com/colony-2/jobdb/pkg/jobdb/runtime/core"
 	schemapostgres "github.com/colony-2/jobdb/pkg/jobdb/schemastore/postgres"
+	"github.com/colony-2/pgjobdb/internal/cellrevision"
 	"github.com/colony-2/pgjobdb/pkg/pgjobdb/projects"
 	"github.com/colony-2/pgjobdb/pkg/pgjobdb/runtime/internal/chapterlog"
+	"github.com/colony-2/pgjobdb/pkg/pgjobdb/runtime/internal/projectgate"
 	"github.com/colony-2/pgjobdb/pkg/pgjobdb/runtime/internal/runtimeadapter"
 	_ "github.com/lib/pq"
 	"gorm.io/gorm"
@@ -57,7 +59,7 @@ type Runtime struct {
 // Native backend compatibility intentionally retains concrete core attachment.
 var _ jobdb.ProjectControl = (*Runtime)(nil)
 var _ jobdb.ConsumerRuntime = (*Runtime)(nil)
-var _ jobdb.CellArchiveRuntime = (*Runtime)(nil)
+var _ jobdb.CellRestoreRuntime = (*Runtime)(nil)
 var _ jobdb.ConsumerGoalRuntime = (*Runtime)(nil)
 var _ jobdb.WorkflowRuntime = (*Runtime)(nil)
 var _ jobdb.JobSchemaRegistry = (*Runtime)(nil)
@@ -116,7 +118,7 @@ func NewSQLDB(ctx context.Context, db *sql.DB, cfg Config) (*Runtime, error) {
 		_ = chapters.Close(ctx)
 		return nil, err
 	}
-	core, err := runtimecore.NewRuntime(runtimecore.Config{Projects: control,
+	core, err := runtimecore.NewRuntime(runtimecore.Config{Projects: projectgate.Wrap(ctx, control),
 		Configurations: configurations, ConfigurationLimits: cfg.ConfigurationLimits,
 		SecretProvider: cfg.SecretProvider, SecretLimits: cfg.SecretLimits,
 		Scheduler: runtimeadapter.Scheduler{DB: db, Chapters: chapters}, Chapters: chapters, Schemas: schemas,
@@ -131,6 +133,13 @@ func NewSQLDB(ctx context.Context, db *sql.DB, cfg Config) (*Runtime, error) {
 		return nil, err
 	}
 	return &Runtime{Runtime: core, SchemaRegistry: registry, chapters: chapters, db: db}, nil
+}
+
+func (r *Runtime) RetireCell(ctx context.Context, req jobdb.RetireCellRequest) (jobdb.Cell, error) {
+	if cellrevision.HasForbiddenTagByte(req.IfMatch) {
+		return jobdb.Cell{}, cellrevision.RejectRetireTag(ctx, req.CellKey, r.GetCell)
+	}
+	return r.Runtime.RetireCell(ctx, req)
 }
 
 // OpenDSN opens and owns a Postgres connection.

@@ -37,8 +37,9 @@ Every submitted job requires an explicitly registered cell name. Submission neve
 creates cells; `cellRepo` optionally asserts the existing repository. Cell names are
 unique and mutable; IDs and job repository snapshots are stable. PATCH supports
 repo, name, description, and metadata updates. Cells are retired rather than deleted.
-Archiving is reversible and changes only filtered cell listings. It does not
-retire the cell, disable work, or hide execution history.
+Retirement blocks new work. Restoring a retired cell makes it eligible for new
+work again without reviving old jobs. Cell archive and unarchive are no longer
+available; historical archive markers remain in storage and do not affect work.
 
 Normal execution leases can explicitly register cells with `lease.CreateCell`.
 Delegated leases require a `cells.create` name selector. Creation is restricted to

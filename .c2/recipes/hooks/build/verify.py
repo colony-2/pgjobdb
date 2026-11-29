@@ -46,16 +46,42 @@ REQUIRED_INSTALLER = {'TestGoalConversionHistoricalFormats', 'TestGoalConversion
                       'TestGoalConversionOriginTie', 'TestRetainedGoalVerifyContract', 'TestRetainedGoalRejectsDamagedMirror',
                       'TestRetainedGoalProtectionDefinitions', 'TestGoalConversionRejectsAlteredProtections',
                       'TestLastLeaseUpdatedAtMutations', 'TestLastLeaseUpdatedAtRejectsUnsupported',
-                      'TestLastLeaseUpdatedAtUpgrade', 'TestLeaseDefinitionDriftRejected', 'TestStatusViewDriftRejected'}
-REQUIRED_ARCHIVE_RUNTIME = {'TestPostgresCellArchiveConformance', 'TestPostgresCellArchiveHTTP',
-                            'TestPostgresCellArchiveVisibilityAndReopen'}
+                      'TestLastLeaseUpdatedAtUpgrade', 'TestLeaseDefinitionDriftRejected', 'TestStatusViewDriftRejected',
+                      'TestNativeGetJobKeepsArchivedFields', 'TestNativeClientPayloadPresenceSurvivesRoutesAndArchive'}
+REQUIRED_CELL_RUNTIME = {'TestPostgresCellConformance', 'TestPostgresCellRestoreConformance',
+                         'TestPostgresCellLifecycleHTTP', 'TestPostgresCellLifecycleGuards',
+                         'TestPostgresCellHistoricalArchiveMarker', 'TestCellSelectionBeforePaginationAndAcquisition',
+                         'TestNativeSchedulerAdapterReadsArchivedTask'}
 REQUIRED_ARCHIVE_INSTALLER = {'TestPostgresCellArchiveMigration', 'TestPostgresCellArchiveMigrationRollback', 'TestLastLeaseUpdatedAtFormat15'}
 ARCHIVE_LAYOUTS = ('plain', 'direct_project', 'migrated_project')
-ARCHIVE_HTTP_CASES = ('strong_preconditions', 'revision_race_and_noop', 'retirement',
-                      'scoped_authorization', 'pagination_and_cursor_binding')
 REQUIRED_ARCHIVE_CHILDREN = {parent: ARCHIVE_LAYOUTS for parent in REQUIRED_ARCHIVE_INSTALLER}
-REQUIRED_ARCHIVE_CHILDREN['TestPostgresCellArchiveHTTP'] = tuple(
-    family + '/' + case for family in ('tenants', 'projects') for case in ARCHIVE_HTTP_CASES)
+HTTP_LIFECYCLE_CASES = (
+    'retire_and_restore', 'work_eligibility', 'historical_marker', 'pagination_and_scope',
+    'strong_preconditions/restore_body', 'strong_preconditions/active_restore_stale_tag',
+    'strong_preconditions/competing_restores', 'archive_routes_absent/archive',
+    'archive_routes_absent/unarchive', 'signed_token_constructor/archive', 'signed_token_constructor/unarchive',
+) + tuple(
+    f'{group}/{action}/{case}' for action in ('retire', 'restore') for group, cases in (
+        ('authorization', ('missing_read_grant', 'missing_action_grant', 'hidden_cell', 'wrong_tenant')),
+        ('strong_preconditions', ('missing_header', 'bare_tag', 'weak_tag', 'wildcard_tag', 'malformed_tag',
+                                 'comma_list', 'duplicate_headers', 'quoted_space_in_tag', 'well_formed_stale_tag')),
+    ) for case in cases
+)
+REQUIRED_LIFECYCLE_CHILDREN = {
+    'TestPostgresCellRestoreConformance': (
+        'missing', 'weak', 'unquoted', 'wildcard', 'list', 'space_in_tag', 'stale', 'untrusted',
+        'retire_only', 'no_read_grant', 'wrong_tenant', 'hidden_cell',
+        'project_write_denied', 'project_write_reset', 'retirement_wins_after_preflight',
+    ),
+    'TestPostgresCellLifecycleGuards': (
+        'missing_read_grant', 'missing_action_grant', 'hidden_cell', 'wrong_tenant',
+        'missing_revision', 'malformed_revision', 'stale_revision', 'postgres_admission', 'rollback', 'competing_sessions',
+    ),
+    'TestPostgresCellLifecycleHTTP': tuple(
+        f'{family}/{case}' for family in ('tenants', 'projects') for case in HTTP_LIFECYCLE_CASES
+    ),
+    'TestPostgresProjectCommands': ('direct_cell_restore', 'serve_cell_restore'),
+}
 REQUIRED_LEASE_CHILDREN = {
     'TestLeaseDefinitionDriftRejected': ('15/strict-renewal', '15/fixed-clock', '16/strict-renewal', '16/fixed-clock'),
     'TestStatusViewDriftRejected': ('9', '13', '14', '15', '16'),
@@ -121,7 +147,7 @@ def select_tests(package, names, behavior):
         database = [n for n in tests if n.startswith(('TestPostgresConsumerGoals', 'TestPostgresProject', 'TestPostgresResourceBackoffMigration'))]
         return database if behavior == 'runtime' else [n for n in tests if n not in database]
     if package == INTEGRATION:
-        if not (REQUIRED_CONSUMER | REQUIRED_GOALS | REQUIRED_PROJECT_RUNTIME | REQUIRED_RESOURCE | REQUIRED_ARCHIVE_RUNTIME).issubset(tests): raise ValueError('missing focused consumer tests')
+        if not (REQUIRED_CONSUMER | REQUIRED_GOALS | REQUIRED_PROJECT_RUNTIME | REQUIRED_RESOURCE | REQUIRED_CELL_RUNTIME).issubset(tests): raise ValueError('missing focused consumer tests')
         conformance = [n for n in tests if 'Conformance' in n]
         if not conformance: raise ValueError('empty conformance test selection')
         return conformance if behavior == 'conformance' else [n for n in tests if n not in conformance]
@@ -136,7 +162,7 @@ def validate_outcomes(events, chosen):
         missing_children = expected - set(outcomes)
         if missing_children:
             raise ValueError('missing required resource cases: ' + ', '.join(sorted(missing_children)))
-    required_regressions = {parent + '/' + child for parent, children in (REQUIRED_FORMAT14_REGRESSIONS | REQUIRED_ARCHIVE_CHILDREN | REQUIRED_LEASE_CHILDREN).items()
+    required_regressions = {parent + '/' + child for parent, children in (REQUIRED_FORMAT14_REGRESSIONS | REQUIRED_ARCHIVE_CHILDREN | REQUIRED_LIFECYCLE_CHILDREN | REQUIRED_LEASE_CHILDREN).items()
                             if parent in chosen for child in children}
     missing = (set(chosen) | required_regressions) - set(outcomes)
     if missing: raise ValueError('missing required test outcomes: ' + ', '.join(sorted(missing)))
@@ -244,6 +270,17 @@ def test_outcomes(output):
             'failed_names': names['failed'], 'skipped_names': names['skipped']}
 
 
+def record_scratch_space(result, log, scratch, stage):
+    stats = os.statvfs(scratch)
+    entry = {'stage': stage, 'path': str(scratch), 'device': scratch.stat().st_dev,
+             'available_bytes': stats.f_bavail * stats.f_frsize,
+             'free_bytes': stats.f_bfree * stats.f_frsize,
+             'available_inodes': stats.f_favail, 'free_inodes': stats.f_ffree}
+    result.setdefault('scratch_space', []).append(entry)
+    log.write('Scratch space: ' + json.dumps(entry) + '\n')
+    log.flush()
+
+
 def run(behavior):
     out = Path(os.environ['OUTBOX']); out.mkdir(parents=True, exist_ok=True)
     root = Path(os.environ.get('ROOT', '.')).resolve()
@@ -252,15 +289,18 @@ def run(behavior):
         try:
             if platform.system() != 'Linux' or platform.machine() not in ('aarch64', 'arm64', 'x86_64', 'amd64'):
                 raise RuntimeError('verification requires native Linux arm64 or amd64')
-            with tempfile.TemporaryDirectory(prefix='pgjobdb-verify-') as tmp:
+            scratch_parent = Path(os.environ.get('TMPDIR') or '/tmp').resolve()
+            record_scratch_space(result, log, scratch_parent, 'scratch_parent')
+            with tempfile.TemporaryDirectory(prefix='pgjobdb-verify-', dir=scratch_parent) as tmp:
                 scratch = Path(tmp)
                 # Non-root binaries need traversal access to their own isolated temporary tree.
                 scratch.chmod(0o755)
+                record_scratch_space(result, log, scratch, 'before_build')
                 for f in ('go.mod', 'go.sum'):
                     shutil.copyfile(root / f, scratch / f)
                 buildenv = dict(os.environ, GOPRIVATE='github.com/colony-2/*',
                                 GOCACHE=str(scratch / 'cache'), GOMODCACHE=str(scratch / 'modules'),
-                                GOTMPDIR=str(scratch), CGO_ENABLED='0', GOTOOLCHAIN='local',
+                                GOTMPDIR=str(scratch), TMPDIR=str(scratch), CGO_ENABLED='0', GOTOOLCHAIN='local',
                                 GOWORK='off', GOFLAGS='')
                 goflags = ['-mod=readonly', '-modfile=' + str(scratch / 'go.mod'), '-tags=integration']
                 listcmd = ['go', 'list', *goflags, './...']
@@ -341,6 +381,7 @@ def run(behavior):
                     if execute(cmd, log, cwd=legacy_source, env=buildenv) or not legacy.is_file():
                         raise RuntimeError('pre-EAGAIN client compilation prerequisite failed')
                     testenv['PGJOBDB_TEST_LEGACY_CLIENT'] = str(legacy)
+                binaries = []
                 for i, package in enumerate(packages):
                     binary = scratch / ('test-' + str(i))
                     cmd = ['go', 'test', *goflags, '-c', '-o', str(binary), package]
@@ -350,6 +391,14 @@ def run(behavior):
                         failed = True; continue
                     if not binary.exists():
                         log.write('No test files: ' + package + '\n'); continue
+                    binaries.append((package, binary))
+                record_scratch_space(result, log, scratch, 'before_cache_cleanup')
+                cmd = ['go', 'clean', '-cache', '-modcache']
+                result['commands'].append(cmd)
+                if execute(cmd, log, cwd=root, env=buildenv):
+                    raise RuntimeError('private build and module cache cleanup failed')
+                record_scratch_space(result, log, scratch, 'before_native_tests')
+                for package, binary in binaries:
                     listcmd = [str(binary), '-test.list=.']
                     result['commands'].append(listcmd)
                     with (scratch / 'test-names.txt').open('w') as names_file:
@@ -386,9 +435,11 @@ def run(behavior):
                         except ValueError as exc:
                             log.write(str(exc) + '\n')
                             result['tests'][package].setdefault('acceptance_errors', []).append(str(exc))
+                            record_scratch_space(result, log, scratch, 'after_failed_batch')
                             failed = True
                         result['test_exit_codes'][package].append(code)
                         log.write('test binary exit=' + str(code) + '\n')
+                    binary.unlink()
                 log.flush()
                 outcomes = test_outcomes((out / (behavior + '.log')).read_text().replace('\x16', ''))
                 result['outcomes'] = outcomes
@@ -421,7 +472,12 @@ def aggregate():
     identity = json.loads(subprocess.check_output(['go', 'mod', 'download', '-json', module + '@' + selected['Version']], cwd=root, env=env, timeout=120))
     jobdb = {'version': identity['Version'], 'revision': identity.get('Origin', {}).get('Hash'),
              'sum': identity['Sum'], 'gomodsum': identity['GoModSum']}
-    if selected.get('Replace') or jobdb['version'] != 'v0.0.99-0.20261126174656-857ac1ada983' or jobdb['revision'] != '857ac1ada983ed5ed3ab06ae01bb8b6d95b5c538':
+    if selected.get('Replace') or jobdb != {
+        'version': 'v0.0.99-0.20261129164411-2cc5db54c7c3',
+        'revision': '2cc5db54c7c3d7f26a1c753100f1cfb5a620c983',
+        'sum': 'h1:OOgns4C+PdhMPdKbiYBQxnUopxOg5qw2697gKg6UxTk=',
+        'gomodsum': 'h1:45c4NbbKzZt8uRHgWUktOoGhsTkO8ogELlfxdqXJ4Ek=',
+    }:
         raise ValueError('unexpected JobDB module identity: ' + str(jobdb))
     metadata = {'platform': platform.platform(), 'machine': platform.machine(), 'python': sys.version,
                 'go': subprocess.check_output(['go', 'version'], text=True, timeout=30).strip(),

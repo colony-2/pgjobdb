@@ -53,28 +53,26 @@ lease identity and still requires the lease to be live. A borrowed transaction
 can roll back both the registration and its replay record.
 
 The standard cell endpoints support creation, filtered/paginated listing,
-retrieval, conditional PATCH, and retirement. PATCH accepts name, repository,
+retrieval, conditional PATCH, retirement, and restore. PATCH accepts name, repository,
 description, and arbitrary metadata. Metadata replaces the map; `{}` clears it.
 Use a strong current ETag in `If-Match`; missing validators return 428, malformed
 validators 400, and stale validators 412. Changes are atomic. Creation request
 IDs are scoped to tenant/principal; matching replay returns the original
 snapshot after authority and retirement checks.
 
-Archiving is reversible and keeps the cell active. `POST /cells/{id}/archive`
-and `POST /cells/{id}/unarchive` work under both `/v1/tenants/{tenantId}` and
-`/v1/projects/{projectId}`. They require `cells.get` and `cells.update` for the
-cell, plus its current strong `If-Match`. Send the returned `ETag` on the next
-mutation. Requesting the current state leaves the revision and timestamps
-unchanged; a stale revision still fails. Retiring an archived cell clears the
-archive marker; a retired cell cannot be archived or unarchived.
+Use `POST /cells/{id}/retire` and bodyless `POST /cells/{id}/restore` under either
+`/v1/tenants/{tenantId}` or `/v1/projects/{projectId}`. Both require `cells.get`,
+the corresponding `cells.retire` or `cells.restore` grant, project-write
+admission, and a current strong `If-Match`. Send the returned `ETag` on the next
+mutation. A current-tag restore of an active cell leaves it unchanged; a stale
+tag still fails. Retirement rejects busy cells and blocks new work. Restore
+clears the retirement timestamp and permits new work without reviving old jobs.
 
-`GET /cells` accepts `archived=true` (marked only) and `archived=false`
-(unmarked only). Omitting the parameter keeps the previous behavior, including
-the default `ACTIVE` state. Scope, name or alias, lifecycle state, and archive
-filters apply before pagination. Use cursors with the same caller and filters.
-Archiving does not change ID or alias lookup, admission, scheduling, leases,
-restart, or history. See the [disposable HTTP fixture](../tests/cell-archive/README.md)
-for a local example with scoped callers.
+Scope, name or alias, and lifecycle state apply before pagination. The default
+state is `ACTIVE`; use `RETIRED` or `ALL` to see retired cells. Use cursors with
+the same caller and filters. Cell archive and unarchive routes and the archive
+filter and response field are removed. Historical archive markers are kept in
+storage but do not determine state or eligibility.
 
 Job facts, goals, preparations, schedules, handles, and leases carry cell
 identity. Jobs keep the repository captured at submission across retries and

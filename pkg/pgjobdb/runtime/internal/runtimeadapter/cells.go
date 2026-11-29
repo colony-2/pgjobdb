@@ -4,17 +4,14 @@ import (
 	"context"
 
 	"github.com/colony-2/jobdb/pkg/jobdb"
+	runtimecore "github.com/colony-2/jobdb/pkg/jobdb/runtime/core"
 	"github.com/colony-2/pgjobdb/pkg/pgjobdb"
 )
 
-var _ jobdb.CellArchiveRuntime = Scheduler{}
+var _ runtimecore.CellRestoreScheduler = Scheduler{}
 
-func (s Scheduler) ArchiveCell(ctx context.Context, req jobdb.ArchiveCellRequest) (jobdb.Cell, error) {
-	return pgjobdb.SetCellArchived(ctx, s.DB, req, true)
-}
-
-func (s Scheduler) UnarchiveCell(ctx context.Context, req jobdb.ArchiveCellRequest) (jobdb.Cell, error) {
-	return pgjobdb.SetCellArchived(ctx, s.DB, req, false)
+func (s Scheduler) RestoreCell(ctx context.Context, req jobdb.RestoreCellRequest) (jobdb.Cell, error) {
+	return pgjobdb.RestoreCell(ctx, s.DB, req)
 }
 
 func (s Scheduler) CreateCell(ctx context.Context, req jobdb.CreateCellRequest) (jobdb.Cell, error) {

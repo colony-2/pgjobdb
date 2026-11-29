@@ -36,6 +36,13 @@ The Go command is translated into `go list -tags=integration ./...`, per-package
 `-test.v=test2json -test.count=1 -test.timeout=25m`. Splitting compilation from execution
 keeps private module credentials out of non-root test processes. Test-name
 selection partitions the integration and command packages; nested packages run completely.
+All lanes finish compilation, including any fixture binaries, then clear their
+private Go build and module caches before enumerating or running native tests. The
+hook logs the scratch filesystem's available bytes and inodes before compilation,
+around cache cleanup, and after a failed test batch. If the worker lacks room
+even without the build caches, provision managed scratch with enough space and
+set the verify commands' `TMPDIR` to that writable, executable mount. The hook does
+not select a host-specific mount or fall back to a different filesystem itself.
 Enumeration requires the focused consumer and database command tests and all existing
 nested packages. Go test2json records every selected test outcome; a failed, absent
 or skipped required top-level test fails acceptance even after a zero process exit.
@@ -46,8 +53,9 @@ consumer servers, nonempty namespaces, and the standard remote PostgreSQL factor
 Every selected child outcome, including shared conformance and availability checks,
 must pass; any skipped native test fails its behavior and remains recorded.
 There are no pin-specific failure exceptions. The gate requires the shared
-cell archive conformance test, each tenant/project HTTP case, the visibility
-and reopen check, and migration/rollback for all three authentic format-14
+cell restore conformance test, live project admission denial and reset, scoped
+tenant/project lifecycle HTTP including absent archive routes, historical marker
+preservation, and migration/rollback for all three authentic format-14
 layouts. The installer stage checks out the historical module by exact Git SHA
 and checks its module hash before compiling a fixture builder, then runs it
 without acquisition credentials. The report records the candidate and exact
