@@ -12,7 +12,7 @@ import (
 )
 
 func TestStatusViewDriftRejected(t *testing.T) {
-	for _, format := range []int{9, 13, 14, 15, 16} {
+	for _, format := range []int{9, 13, 14, 15, 16, installer.FormatVersion} {
 		t.Run(fmt.Sprint(format), func(t *testing.T) {
 			withBareDatabaseDSN(t, func(ctx context.Context, db *sql.DB, dsn string) {
 				install := installer.Installer{DB: db}
@@ -24,9 +24,9 @@ func TestStatusViewDriftRejected(t *testing.T) {
 					}
 					_, err := db.ExecContext(ctx, program)
 					require.NoError(t, err)
-				case 14, 15:
+				case 14, 15, 16:
 					archiveReleaseFixture(t, ctx, dsn, "plain", format)
-				case 16:
+				case installer.FormatVersion:
 					require.NoError(t, install.Apply(ctx))
 					require.NoError(t, install.Verify(ctx))
 				}
@@ -38,7 +38,7 @@ func TestStatusViewDriftRejected(t *testing.T) {
 				var original string
 				require.NoError(t, db.QueryRowContext(ctx, viewSQL).Scan(&original))
 				changed := strings.TrimSuffix(strings.TrimSpace(original), ";") + " WHERE FALSE"
-				if format == 16 {
+				if format >= 16 {
 					require.Contains(t, original, "j.last_lease_updated_at")
 					changed = strings.Replace(original, "j.last_lease_updated_at", "NULL::timestamptz AS last_lease_updated_at", 1)
 				}
@@ -53,7 +53,7 @@ func TestStatusViewDriftRejected(t *testing.T) {
 				_, err = install.Preflight(ctx)
 				require.ErrorContains(t, err, diagnostic)
 				var confirmation installer.CommitConfirmation
-				if format == 16 {
+				if format == installer.FormatVersion {
 					require.ErrorContains(t, install.Verify(ctx), diagnostic)
 					confirmation, err = install.ApplyWithReport(ctx, nil)
 				} else {

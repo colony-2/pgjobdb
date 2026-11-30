@@ -56,6 +56,17 @@ GOWORK=off python3 pkg/pgjobdb/installer/testdata/build_format14_fixture.py "$tm
 PGJOBDB_TEST_FORMAT14_FIXTURE="$tmp/fixture" GOWORK=off go test ./pkg/pgjobdb/installer -run '^TestPostgresCellArchiveMigration' -count=1
 ```
 
+The format-16 producer is built from `pgjobdb@v0.0.32` at
+`db2282c90d119dfdc77fc662703c36f750c937a3`. It seeds an untouched format-16
+scheduler, a directly installed project catalog, or a catalog upgraded to 16
+from an older receipt. The native installer selection compiles the producer
+and supplies `PGJOBDB_TEST_FORMAT16_FIXTURE`; the configuration upgrade tests
+fail if it is missing. To build it outside verification:
+
+```sh
+GOWORK=off python3 pkg/pgjobdb/installer/testdata/build_format14_fixture.py "$tmp/format16" 16
+```
+
 The status-view contract in `protections.go` hashes PostgreSQL's complete view
 definition, including its projection and predicate. Formats 9–13 share the
 historical definition; 14–15 share the countdown definition. Format 16 adds

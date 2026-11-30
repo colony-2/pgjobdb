@@ -265,7 +265,7 @@ class SelectionTests(NativeRunnerSimulation):
         self.assertEqual(set(free) | set(runtime), set(names))
         self.assertFalse(set(free) & set(runtime))
         names = ['TestPostgresRuntimeConformance', 'TestWorkflowRuntimeConformance',
-                 'TestOther'] + sorted(verify.REQUIRED_CONSUMER | verify.REQUIRED_GOALS | verify.REQUIRED_PROJECT_RUNTIME | verify.REQUIRED_RESOURCE | verify.REQUIRED_CELL_RUNTIME)
+                 'TestOther'] + sorted(verify.REQUIRED_CONSUMER | verify.REQUIRED_GOALS | verify.REQUIRED_PROJECT_RUNTIME | verify.REQUIRED_RESOURCE | verify.REQUIRED_CELL_RUNTIME | verify.REQUIRED_CELL_CONFIGURATION_RUNTIME.keys())
         conf = verify.select_tests(verify.INTEGRATION, names, 'conformance')
         runtime = verify.select_tests(verify.INTEGRATION, names, 'runtime')
         self.assertEqual(set(conf) | set(runtime), set(names))
@@ -367,8 +367,8 @@ class SelectionTests(NativeRunnerSimulation):
                                           {'Test':name, 'Action':'skip'}],
                                          [name.split('/')[0]])
 
-    def test_required_archive_lifecycle_and_lease_cases(self):
-        for parent, children in (verify.REQUIRED_ARCHIVE_CHILDREN | verify.REQUIRED_LIFECYCLE_CHILDREN | verify.REQUIRED_LEASE_CHILDREN).items():
+    def test_required_migration_lifecycle_lease_and_configuration_cases(self):
+        for parent, children in (verify.REQUIRED_ARCHIVE_CHILDREN | verify.REQUIRED_LIFECYCLE_CHILDREN | verify.REQUIRED_LEASE_CHILDREN | verify.REQUIRED_CELL_CONFIGURATION_INSTALLER | verify.REQUIRED_CELL_CONFIGURATION_RUNTIME).items():
             events = [{'Test': name, 'Action': 'pass'} for name in (parent, *(parent + '/' + child for child in children))]
             self.assertEqual(len(verify.validate_outcomes(events, [parent])), len(events))
             for index in range(1, len(events)):
@@ -400,6 +400,25 @@ class SelectionTests(NativeRunnerSimulation):
         ):
             with self.subTest(test=test), self.assertRaisesRegex(ValueError, 'missing required'):
                 verify.select_tests(package, sorted(required - {test}), 'installer')
+
+    def test_required_cell_configuration_installer_parents_cannot_be_omitted(self):
+        package = verify.PREFIX + 'pkg/pgjobdb/installer'
+        required = verify.REQUIRED_INSTALLER | verify.REQUIRED_RESOURCE_INSTALLER | verify.REQUIRED_ARCHIVE_INSTALLER | verify.REQUIRED_CELL_CONFIGURATION_INSTALLER.keys()
+        for test in verify.REQUIRED_CELL_CONFIGURATION_INSTALLER:
+            with self.subTest(test=test), self.assertRaisesRegex(ValueError, 'missing required'):
+                verify.select_tests(package, sorted(required - {test}), 'installer')
+
+    def test_cell_configuration_runtime_suite_is_required_and_in_the_right_lanes(self):
+        required = (verify.REQUIRED_CONSUMER | verify.REQUIRED_GOALS | verify.REQUIRED_PROJECT_RUNTIME
+                    | verify.REQUIRED_RESOURCE | verify.REQUIRED_CELL_RUNTIME | verify.REQUIRED_CELL_CONFIGURATION_RUNTIME.keys())
+        for lane in ('conformance', 'runtime'):
+            selected = verify.select_tests(verify.INTEGRATION, sorted(required), lane)
+            configuration = set(selected) & verify.REQUIRED_CELL_CONFIGURATION_RUNTIME.keys()
+            conformance = {'TestPostgresCellConfigurationConformance'}
+            self.assertEqual(configuration, conformance if lane == 'conformance' else verify.REQUIRED_CELL_CONFIGURATION_RUNTIME.keys() - conformance)
+            for test in verify.REQUIRED_CELL_CONFIGURATION_RUNTIME:
+                with self.subTest(lane=lane, test=test), self.assertRaisesRegex(ValueError, 'missing focused consumer'):
+                    verify.select_tests(verify.INTEGRATION, sorted(required - {test}), lane)
 
     def test_batches_keep_early_and_late_failures_and_complete_selection(self):
         for bad_batch in (None, 0, 1):

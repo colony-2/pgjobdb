@@ -83,8 +83,35 @@ REQUIRED_LIFECYCLE_CHILDREN = {
     'TestPostgresProjectCommands': ('direct_cell_restore', 'serve_cell_restore'),
 }
 REQUIRED_LEASE_CHILDREN = {
-    'TestLeaseDefinitionDriftRejected': ('15/strict-renewal', '15/fixed-clock', '16/strict-renewal', '16/fixed-clock'),
-    'TestStatusViewDriftRejected': ('9', '13', '14', '15', '16'),
+    'TestLeaseDefinitionDriftRejected': tuple(
+        f'{version}/{case}' for version in (15, 16, 17) for case in ('strict-renewal', 'fixed-clock')
+    ),
+    'TestStatusViewDriftRejected': ('9', '13', '14', '15', '16', '17'),
+}
+REQUIRED_CELL_CONFIGURATION_INSTALLER = {
+    'TestPostgresCellConfigurationFreshInstall': (
+        'scheduler', 'project', 'reject_missing_store_or_guard/table',
+        'reject_missing_store_or_guard/constraint', 'reject_missing_store_or_guard/guard',
+    ),
+    'TestPostgresCellConfigurationUpgrade16': ARCHIVE_LAYOUTS + ('disabled_guards', 'partial_target_schema'),
+    'TestPostgresCellConfigurationUpgrade16Rollback': ARCHIVE_LAYOUTS,
+}
+CONFIG_TRANSPORTS = ('direct', 'consumer/tenant', 'consumer/project', 'consumer_options/tenant', 'consumer_options/project')
+CONFIG_CONFORMANCE_CASES = (
+    'owning_cell/job', 'owning_cell/task', 'presence_and_removal', 'sibling_isolation', 'tenant_isolation',
+    'local_conditions', 'validation_and_limits', 'denied_admin',
+)
+CONFIG_LEASE_DENIAL_CASES = ('expired', 'lost', 'loss_during_tenant_read', 'loss_during_cell_read', 'expiry_during_read')
+REQUIRED_CELL_CONFIGURATION_RUNTIME = {
+    'TestPostgresCellConfigurationConformance': tuple(
+        f'{transport}/{case}' for transport in CONFIG_TRANSPORTS for case in CONFIG_CONFORMANCE_CASES
+    ),
+    'TestPostgresCellConfigurationNoRetainedCellID': CONFIG_TRANSPORTS,
+    'TestPostgresCellConfigurationLeaseDenials': tuple(
+        f'{transport}/{case}' for transport in CONFIG_TRANSPORTS
+        for case in CONFIG_LEASE_DENIAL_CASES + (('delegated',) if transport != 'direct' else ())
+    ),
+    'TestPostgresCellConfigurationPersistence': ('reopen', 'last_removal', 'race_initial', 'race_existing'),
 }
 REQUIRED_RESOURCE = {'TestResourceBackoffConformance', 'TestResourceBackoffPostgresBoundaries', 'TestResourceBackoffHTTPPostgres', 'TestResourceBackoffPostgresProcessRestart', 'TestResourceBackoffInstalledProtections', 'TestResourceBackoffDefaultAssignments', 'TestResourceBackoffWorkflowPostgres'}
 REQUIRED_RESOURCE_CHILDREN = {'B13b_guarded_clear', 'B05_B10_atomic_validation', 'B06a_late_duplicate', 'B17_retained_after_cancel', 'B11a_zero_credit_deadline_job_target', 'B07_competing_transitions', 'B09_append_gate_B13a_parent_not_refilled', 'B04_tenant_job_and_attempt_isolation', 'B13a_B13c_ordinary_reset_and_renew', 'B07a_single_reclaim', 'B05a_transaction_rollback', 'B11a_zero_credit_deadline_job_poll', 'B08_reopen', 'B11_zero_credit_engine_timeout_external_true', 'B09b_deadline_keeps_resource_gate', 'B04_B04a_retained_sequences', 'B13_countdown_boundary', 'B11a_zero_credit_deadline_task_poll', 'B15a_S02_snapshot', 'B03f_policy_binding', 'B11_zero_credit_engine_timeout_external_false', 'B09_task_completion_gate', 'B11a_zero_credit_deadline_task_target', 'B09_B09b_independent_gate', 'B07_barrier', 'B11a_ordinary_completion_after_due', 'B07a_task_poll_target_completion_append_reclaim', 'B09a_ordinary_join_alternative', 'B06_exact_receipt'}
@@ -138,7 +165,7 @@ def select_tests(package, names, behavior):
         raise ValueError('missing PostgreSQL task delegation tests')
     if package == ENGINE_CONFORMANCE_PACKAGE and not REQUIRED_RETRY_HISTORY.issubset(tests):
         raise ValueError('missing PostgreSQL retry history tests')
-    if package == PREFIX + 'pkg/pgjobdb/installer' and not (REQUIRED_INSTALLER | REQUIRED_RESOURCE_INSTALLER | REQUIRED_ARCHIVE_INSTALLER).issubset(tests):
+    if package == PREFIX + 'pkg/pgjobdb/installer' and not (REQUIRED_INSTALLER | REQUIRED_RESOURCE_INSTALLER | REQUIRED_ARCHIVE_INSTALLER | REQUIRED_CELL_CONFIGURATION_INSTALLER.keys()).issubset(tests):
         raise ValueError('missing required historical conversion/report tests')
     if package == PROJECTS and not REQUIRED_PROJECTS.issubset(tests):
         raise ValueError('missing required PostgreSQL project tests')
@@ -147,7 +174,7 @@ def select_tests(package, names, behavior):
         database = [n for n in tests if n.startswith(('TestPostgresConsumerGoals', 'TestPostgresProject', 'TestPostgresResourceBackoffMigration'))]
         return database if behavior == 'runtime' else [n for n in tests if n not in database]
     if package == INTEGRATION:
-        if not (REQUIRED_CONSUMER | REQUIRED_GOALS | REQUIRED_PROJECT_RUNTIME | REQUIRED_RESOURCE | REQUIRED_CELL_RUNTIME).issubset(tests): raise ValueError('missing focused consumer tests')
+        if not (REQUIRED_CONSUMER | REQUIRED_GOALS | REQUIRED_PROJECT_RUNTIME | REQUIRED_RESOURCE | REQUIRED_CELL_RUNTIME | REQUIRED_CELL_CONFIGURATION_RUNTIME.keys()).issubset(tests): raise ValueError('missing focused consumer tests')
         conformance = [n for n in tests if 'Conformance' in n]
         if not conformance: raise ValueError('empty conformance test selection')
         return conformance if behavior == 'conformance' else [n for n in tests if n not in conformance]
@@ -162,7 +189,7 @@ def validate_outcomes(events, chosen):
         missing_children = expected - set(outcomes)
         if missing_children:
             raise ValueError('missing required resource cases: ' + ', '.join(sorted(missing_children)))
-    required_regressions = {parent + '/' + child for parent, children in (REQUIRED_FORMAT14_REGRESSIONS | REQUIRED_ARCHIVE_CHILDREN | REQUIRED_LIFECYCLE_CHILDREN | REQUIRED_LEASE_CHILDREN).items()
+    required_regressions = {parent + '/' + child for parent, children in (REQUIRED_FORMAT14_REGRESSIONS | REQUIRED_ARCHIVE_CHILDREN | REQUIRED_LIFECYCLE_CHILDREN | REQUIRED_LEASE_CHILDREN | REQUIRED_CELL_CONFIGURATION_INSTALLER | REQUIRED_CELL_CONFIGURATION_RUNTIME).items()
                             if parent in chosen for child in children}
     missing = (set(chosen) | required_regressions) - set(outcomes)
     if missing: raise ValueError('missing required test outcomes: ' + ', '.join(sorted(missing)))
@@ -353,7 +380,7 @@ def run(behavior):
                 result['tests'] = {}
                 result['test_exit_codes'] = {}
                 if behavior == 'installer':
-                    for version in (14, 15):
+                    for version in (14, 15, 16):
                         historical = scratch / f'format{version}-fixture'
                         cmd = [sys.executable, str(root / 'pkg/pgjobdb/installer/testdata/build_format14_fixture.py'), str(historical), str(version)]
                         result['commands'].append(cmd)
@@ -390,6 +417,8 @@ def run(behavior):
                         log.write('Not run: ' + package + ' tests; compilation prerequisite failed.\n')
                         failed = True; continue
                     if not binary.exists():
+                        if package in (PREFIX + 'pkg/pgjobdb/installer', PROJECTS, INTEGRATION, COMMAND, TASK_DELEGATION_PACKAGE, ENGINE_CONFORMANCE_PACKAGE):
+                            raise RuntimeError('missing required test binary: ' + package)
                         log.write('No test files: ' + package + '\n'); continue
                     binaries.append((package, binary))
                 record_scratch_space(result, log, scratch, 'before_cache_cleanup')

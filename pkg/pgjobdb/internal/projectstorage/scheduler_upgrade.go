@@ -65,7 +65,7 @@ func upgradeBinding(source, target int, receipt, sourceStructure, targetStructur
 	return Digest([]byte(fmt.Sprintf("pgjobdb.scheduler-upgrade\n%d\n%d\n%s\n%s\n%s", source, target, receipt, sourceStructure, targetStructure)))
 }
 
-func verifySchedulerBinding(ctx context.Context, q Queryer, receipt Receipt, receiptBytes []byte, format int, certified bool, priorStructure sql.NullString) error {
+func expectedSchedulerStructure(ctx context.Context, q Queryer, receipt Receipt, receiptBytes []byte, format int, certified bool, priorStructure sql.NullString) (string, error) {
 	want, historical := historicalStructure(receipt, priorStructure, format)
 	switch {
 	case historical && !certified:
@@ -77,11 +77,23 @@ func verifySchedulerBinding(ctx context.Context, q Queryer, receipt Receipt, rec
 		err := q.QueryRowContext(ctx, `SELECT source_format,target_format,source_receipt_sha256,source_structure_sha256,target_structure_sha256,binding_sha256 FROM pgjobdb.project_scheduler_upgrade WHERE singleton=1`).Scan(&source, &target, &originalReceipt, &originalStructure, &want, &binding)
 		expectedSource, validSource := historicalStructure(receipt, priorStructure, source)
 		if err != nil || !validSource || target != leaseActivityFormat || originalReceipt != Digest(receiptBytes) || originalStructure != expectedSource || binding != upgradeBinding(source, target, originalReceipt, originalStructure, want) {
-			return fmt.Errorf("invalid project scheduler upgrade certification")
+			return "", fmt.Errorf("invalid project scheduler upgrade certification")
 		}
 	default:
-		return fmt.Errorf("missing or unexpected project scheduler upgrade certification for format %d", format)
+		return "", fmt.Errorf("missing or unexpected project scheduler upgrade certification for format %d", format)
 	}
+	return want, nil
+}
+
+func verifySchedulerBinding(ctx context.Context, q Queryer, receipt Receipt, receiptBytes []byte, format int, certified bool, priorStructure sql.NullString) error {
+	want, err := expectedSchedulerStructure(ctx, q, receipt, receiptBytes, format, certified, priorStructure)
+	if err != nil {
+		return err
+	}
+	return verifyStructure(ctx, q, format, want)
+}
+
+func verifyStructure(ctx context.Context, q Queryer, format int, want string) error {
 	got, err := structure(ctx, q, format)
 	if err != nil {
 		return err
@@ -131,11 +143,14 @@ func (source UpgradeSource) Certify(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
-func VerifyTargetGuards(ctx context.Context, q Queryer) error {
+func VerifyTargetGuards(ctx context.Context, q Queryer, format int) error {
 	if err := CheckResolution(ctx, q); err != nil {
 		return err
 	}
 	for _, table := range TableNames() {
+		if table == cellConfigurationTable && format < cellConfigurationFormat {
+			continue
+		}
 		var valid bool
 		err := q.QueryRowContext(ctx, `SELECT count(*)=2 FROM pg_trigger WHERE tgrelid=to_regclass($1) AND NOT tgisinternal AND tgenabled='O' AND tgqual IS NULL AND (
  (tgname='project_admission_row' AND tgtype=31 AND tgfoid=to_regprocedure('pgjobdb._project_row_guard()') AND tgnargs=1 AND tgargs=$2) OR

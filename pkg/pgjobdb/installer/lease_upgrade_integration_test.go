@@ -91,7 +91,7 @@ func TestLastLeaseUpdatedAtUpgrade(t *testing.T) {
 				report, err := install.Preflight(ctx)
 				require.NoError(t, err)
 				require.True(t, report.Advisory)
-				require.Equal(t, []int{13, 14, 15, 16}, report.PhasePath)
+				require.Equal(t, []int{13, 14, 15, 16, 17}, report.PhasePath)
 				require.ErrorContains(t, install.Verify(ctx), "explicit offline migration")
 				_, err = install.ApplyWithReport(ctx, nil)
 				require.ErrorContains(t, err, "explicit offline migration")
@@ -191,7 +191,7 @@ func TestLastLeaseUpdatedAtUpgrade(t *testing.T) {
 					require.True(t, conf.Committed)
 				}
 				var bindings, events string
-				read(bindingSQL, &bindings)
+				read(bindingSQL+` AND c.relname NOT IN ('cell_configuration','project_cell_configuration_upgrade')`, &bindings)
 				read(historySQL, &events)
 				require.Equal(t, sourceBindings, bindings)
 				require.Equal(t, history, events)

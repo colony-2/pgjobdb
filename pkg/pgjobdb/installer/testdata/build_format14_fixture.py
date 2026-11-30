@@ -11,12 +11,13 @@ import tempfile
 
 def main(output, source_format):
     path = 'github.com/colony-2/pgjobdb'
-    revision, checksum = {
-        '14': ('794a8970e279c7b6fb8b64b4a3479c11aa428805', 'h1:g5a69uV2qn08Jc5CYfb7xtW7160hsVAjNOAHPROFVCE='),
-        '15': ('621ed7f01f661268edd883b3fa48a62b148a782d', 'h1:V3sdBxN6D3+m4Wd//T+9Pf3WsXONNO/s53yVEnJJ8rU='),
+    ref, revision, checksum = {
+        '14': ('794a8970e279c7b6fb8b64b4a3479c11aa428805', '794a8970e279c7b6fb8b64b4a3479c11aa428805', 'h1:g5a69uV2qn08Jc5CYfb7xtW7160hsVAjNOAHPROFVCE='),
+        '15': ('621ed7f01f661268edd883b3fa48a62b148a782d', '621ed7f01f661268edd883b3fa48a62b148a782d', 'h1:V3sdBxN6D3+m4Wd//T+9Pf3WsXONNO/s53yVEnJJ8rU='),
+        '16': ('v0.0.32', 'db2282c90d119dfdc77fc662703c36f750c937a3', 'h1:gC2mbHqItIcBtpr8xBrEYZAXg3v7U2COAhqJgMco3EM='),
     }[source_format]
     env = dict(os.environ, GOWORK='off', GOFLAGS='')
-    module = json.loads(subprocess.check_output(['go', 'mod', 'download', '-json', path + '@' + revision], env=env, timeout=120))
+    module = json.loads(subprocess.check_output(['go', 'mod', 'download', '-json', path + '@' + ref], env=env, timeout=120))
     if module.get('Origin', {}).get('Hash') != revision or module['Sum'] != checksum:
         raise RuntimeError('unexpected historical module identity')
     print(f"Historical fixture source: {path} {module['Version']} {revision} {module['Sum']}", flush=True)

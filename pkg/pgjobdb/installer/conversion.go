@@ -18,7 +18,7 @@ import (
 const (
 	crashBudgetFormat = 14
 	cellArchiveFormat = 15
-	FormatVersion     = 16
+	FormatVersion     = 17
 )
 
 // Frozen original format-13 program, also used by authentic migration fixtures.
@@ -149,7 +149,7 @@ func (i Installer) apply(ctx context.Context, destination io.Writer, migrate boo
 		return CommitConfirmation{}, err
 	}
 	var projectSource projectstorage.UpgradeSource
-	if projectsInstalled && version < FormatVersion {
+	if projectsInstalled && version < leaseActivityFormat {
 		projectSource, err = projectstorage.VerifyUpgradeSource(ctx, tx)
 		if err != nil {
 			return CommitConfirmation{}, err
@@ -190,22 +190,40 @@ func (i Installer) apply(ctx context.Context, destination io.Writer, migrate boo
 				return CommitConfirmation{}, fmt.Errorf("pgjobdb: validate cell archive stage: %w", err)
 			}
 		}
-		if err = upgradeLeaseActivity(ctx, tx, projectsInstalled); err != nil {
-			return CommitConfirmation{}, err
+		if version < leaseActivityFormat {
+			if err = upgradeLeaseActivity(ctx, tx, projectsInstalled); err != nil {
+				return CommitConfirmation{}, err
+			}
+			if err = validateInput(ctx, tx, leaseActivityFormat); err != nil {
+				return CommitConfirmation{}, fmt.Errorf("pgjobdb: validate lease activity stage: %w", err)
+			}
+			if err = setFormat(ctx, tx, leaseActivityFormat); err != nil {
+				return CommitConfirmation{}, err
+			}
+			if projectsInstalled {
+				if err = projectstorage.VerifyTargetGuards(ctx, tx, leaseActivityFormat); err != nil {
+					return CommitConfirmation{}, err
+				}
+				if err = projectSource.Certify(ctx, tx); err != nil {
+					return CommitConfirmation{}, err
+				}
+			}
 		}
-		if err = validateInput(ctx, tx, FormatVersion); err != nil {
-			return CommitConfirmation{}, fmt.Errorf("pgjobdb: validate target definitions: %w", err)
-		}
+		var certify projectstorage.CellConfigurationUpgrade
 		if projectsInstalled {
-			if err = projectstorage.VerifyTargetGuards(ctx, tx); err != nil {
+			certify, err = projectstorage.VerifyCellConfigurationSource(ctx, tx)
+			if err != nil {
 				return CommitConfirmation{}, err
 			}
 		}
-		if err = setCurrentFormat(ctx, tx); err != nil {
+		if _, err = tx.ExecContext(ctx, pgsql.CellConfigurationSQL); err != nil {
+			return CommitConfirmation{}, fmt.Errorf("pgjobdb: create cell configuration storage: %w", err)
+		}
+		if err = setFormat(ctx, tx, FormatVersion); err != nil {
 			return CommitConfirmation{}, err
 		}
 		if projectsInstalled {
-			if err = projectSource.Certify(ctx, tx); err != nil {
+			if err = certify.Certify(ctx, tx); err != nil {
 				return CommitConfirmation{}, err
 			}
 		}
@@ -297,6 +315,9 @@ func inspectInstallation(ctx context.Context, tx *sql.Tx) (int, error) {
 // Validate before DDL as well as after writer exclusion. Never repair incomplete
 // or version-marker-only inputs by silently creating their missing stores.
 func validateInput(ctx context.Context, tx *sql.Tx, version int) error {
+	if err := validateCellConfiguration(ctx, tx, version); err != nil {
+		return err
+	}
 	required := []string{"cells", "cell_catalog", "cell_names", "cell_requests", "jobs", "jobs_archive", "jobs_trace", "job_facts", "job_client_state", "job_preparations", "dependency_waits", "dependency_targets"}
 	if version < 13 {
 		required = append(required, "goals", "goal_candidates")
@@ -360,7 +381,7 @@ func validateInput(ctx context.Context, tx *sql.Tx, version int) error {
 		if !defaultValid {
 			return fmt.Errorf("pgjobdb: invalid installed crash default")
 		}
-		if err := pgsql.VerifyResourceBackoffDefinitions(ctx, tx, version < FormatVersion); err != nil {
+		if err := pgsql.VerifyResourceBackoffDefinitions(ctx, tx, version < leaseActivityFormat); err != nil {
 			return err
 		}
 	}
@@ -468,6 +489,9 @@ func captureReport(ctx context.Context, tx *sql.Tx, version int) (ConversionRepo
 	if version > 0 && version < cellArchiveFormat {
 		r.PhasePath = append(r.PhasePath, cellArchiveFormat)
 	}
+	if version > 0 && version < leaseActivityFormat {
+		r.PhasePath = append(r.PhasePath, leaseActivityFormat)
+	}
 	if version != FormatVersion {
 		r.PhasePath = append(r.PhasePath, FormatVersion)
 	}
@@ -530,16 +554,16 @@ func captureReport(ctx context.Context, tx *sql.Tx, version int) (ConversionRepo
 
 func inspectProjects(ctx context.Context, tx *sql.Tx) (bool, error) {
 	var exists bool
-	err := tx.QueryRowContext(ctx, `SELECT to_regclass('public.jobdb_project_catalog') IS NOT NULL OR to_regclass('pgjobdb.project_installation') IS NOT NULL OR to_regclass('pgjobdb.project_scheduler_upgrade') IS NOT NULL OR EXISTS(SELECT 1 FROM pg_proc WHERE pronamespace=to_regnamespace('pgjobdb') AND proname IN ('_project_write_check','_project_row_guard','_project_no_truncate')) OR EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE t.tgname IN ('project_admission_row','project_admission_truncate') AND (n.nspname='pgjobdb' OR n.nspname='public' AND c.relname LIKE 'jobdb_%'))`).Scan(&exists)
+	err := tx.QueryRowContext(ctx, `SELECT to_regclass('public.jobdb_project_catalog') IS NOT NULL OR to_regclass('pgjobdb.project_installation') IS NOT NULL OR to_regclass('pgjobdb.project_scheduler_upgrade') IS NOT NULL OR to_regclass('pgjobdb.project_cell_configuration_upgrade') IS NOT NULL OR EXISTS(SELECT 1 FROM pg_proc WHERE pronamespace=to_regnamespace('pgjobdb') AND proname IN ('_project_write_check','_project_row_guard','_project_no_truncate')) OR EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE t.tgname IN ('project_admission_row','project_admission_truncate') AND (n.nspname='pgjobdb' OR n.nspname='public' AND c.relname LIKE 'jobdb_%'))`).Scan(&exists)
 	if err != nil || !exists {
 		return exists, err
 	}
 	return true, projectstorage.Verify(ctx, tx)
 }
 
-func setCurrentFormat(ctx context.Context, tx *sql.Tx) error {
+func setFormat(ctx context.Context, tx *sql.Tx, format int) error {
 	_, err := tx.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE pgjobdb.installation DROP CONSTRAINT installation_format_version_check;
 UPDATE pgjobdb.installation SET format_version=%[1]d;
-ALTER TABLE pgjobdb.installation ADD CONSTRAINT installation_format_version_check CHECK(format_version=%[1]d)`, FormatVersion))
+ALTER TABLE pgjobdb.installation ADD CONSTRAINT installation_format_version_check CHECK(format_version=%[1]d)`, format))
 	return err
 }

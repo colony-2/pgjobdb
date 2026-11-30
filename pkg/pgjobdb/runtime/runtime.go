@@ -32,7 +32,7 @@ type Config struct {
 	CanDeleteProject func(context.Context, string) error
 	// Deprecated: runtime opening never converts storage. Use installer.MigrateWithReport explicitly.
 	ConversionReportWriter io.Writer
-	// ConfigurationLimits bounds tenant configuration; zero fields use JobDB defaults.
+	// ConfigurationLimits bounds tenant, cell and effective configuration; zero fields use JobDB defaults.
 	ConfigurationLimits jobdb.ConfigurationLimits
 	// SecretProvider is caller-owned; core checks the project before provider effects.
 	SecretProvider jobdb.SecretProvider
@@ -49,11 +49,12 @@ type Config struct {
 type Runtime struct {
 	*runtimecore.Runtime
 	*runtimecore.SchemaRegistry
-	chapters *chapterlog.Store
-	db       *sql.DB
-	ownsDB   bool
-	close    sync.Once
-	closeErr error
+	chapters           *chapterlog.Store
+	cellConfigurations cellConfigurations
+	db                 *sql.DB
+	ownsDB             bool
+	close              sync.Once
+	closeErr           error
 }
 
 // Native backend compatibility intentionally retains concrete core attachment.
@@ -118,8 +119,10 @@ func NewSQLDB(ctx context.Context, db *sql.DB, cfg Config) (*Runtime, error) {
 		_ = chapters.Close(ctx)
 		return nil, err
 	}
-	core, err := runtimecore.NewRuntime(runtimecore.Config{Projects: projectgate.Wrap(ctx, control),
-		Configurations: configurations, ConfigurationLimits: cfg.ConfigurationLimits,
+	admission := projectgate.Wrap(ctx, control)
+	local := cellConfigurations{db: db, projects: admission, limits: cfg.ConfigurationLimits.WithDefaults()}
+	core, err := runtimecore.NewRuntime(runtimecore.Config{Projects: admission,
+		Configurations: configurations, CellConfigurations: local, ConfigurationLimits: cfg.ConfigurationLimits,
 		SecretProvider: cfg.SecretProvider, SecretLimits: cfg.SecretLimits,
 		Scheduler: runtimeadapter.Scheduler{DB: db, Chapters: chapters}, Chapters: chapters, Schemas: schemas,
 	})
@@ -132,7 +135,7 @@ func NewSQLDB(ctx context.Context, db *sql.DB, cfg Config) (*Runtime, error) {
 		_ = chapters.Close(ctx)
 		return nil, err
 	}
-	return &Runtime{Runtime: core, SchemaRegistry: registry, chapters: chapters, db: db}, nil
+	return &Runtime{Runtime: core, SchemaRegistry: registry, chapters: chapters, db: db, cellConfigurations: local}, nil
 }
 
 func (r *Runtime) RetireCell(ctx context.Context, req jobdb.RetireCellRequest) (jobdb.Cell, error) {

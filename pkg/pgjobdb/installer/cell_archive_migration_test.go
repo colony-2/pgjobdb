@@ -144,7 +144,8 @@ func archiveProject(t *testing.T, ctx context.Context, db *sql.DB, layout string
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT i.payload,c.payload,c.admission,to_jsonb(i)->>'scheduler_structure'
  FROM pgjobdb.project_installation i CROSS JOIN public.jobdb_project_catalog c`).Scan(&snapshot.receipt, &snapshot.catalog, &snapshot.admission, &snapshot.certification))
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT jsonb_agg(jsonb_build_array(t.oid,pg_get_triggerdef(t.oid),t.tgenabled) ORDER BY t.oid)::text
- FROM pg_trigger t WHERE t.tgname IN ('project_admission_row','project_admission_truncate')`).Scan(&snapshot.guards))
+ FROM pg_trigger t WHERE t.tgname IN ('project_admission_row','project_admission_truncate')
+ AND t.tgrelid IS DISTINCT FROM to_regclass('pgjobdb.cell_configuration')`).Scan(&snapshot.guards))
 	return snapshot
 }
 
@@ -176,11 +177,11 @@ func TestPostgresCellArchiveMigration(t *testing.T) {
 				require.Equal(t, layout == "migrated_project", project.certification.Valid)
 				assertArchiveLeaseEligibility(t, ctx, db, layout)
 				_, err := pgruntime.NewSQLDB(ctx, db, pgruntime.Config{BlobStoreURI: "blobfs://" + t.TempDir()})
-				require.ErrorContains(t, err, "offline migration to format 16")
+				require.ErrorContains(t, err, "offline migration to format 17")
 				preflight, err := install.Preflight(ctx)
 				require.NoError(t, err)
 				require.True(t, preflight.Advisory)
-				require.Equal(t, []int{14, 15, 16}, preflight.PhasePath)
+				require.Equal(t, []int{14, 15, 16, 17}, preflight.PhasePath)
 				checkArchiveReport(t, before, preflight)
 				require.Equal(t, beforeSchema, catalogSnapshot(t, ctx, db))
 				require.Equal(t, before, readArchiveSource(t, ctx, db))
@@ -191,7 +192,7 @@ func TestPostgresCellArchiveMigration(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, confirmation.Committed)
 				require.Equal(t, 14, confirmation.SourceFormat)
-				require.Equal(t, 16, confirmation.TargetFormat)
+				require.Equal(t, installer.FormatVersion, confirmation.TargetFormat)
 				require.Equal(t, fmt.Sprintf("%x", sha256.Sum256(staged.Bytes())), confirmation.ReportSHA256)
 				var committed installer.ConversionReport
 				require.NoError(t, json.Unmarshal(staged.Bytes(), &committed))
@@ -261,14 +262,14 @@ func assertUnknownArchiveLeaseActivity(t *testing.T, ctx context.Context, db *sq
 }
 
 func TestLeaseDefinitionDriftRejected(t *testing.T) {
-	for _, source := range []int{15, 16} {
+	for _, source := range []int{15, 16, installer.FormatVersion} {
 		t.Run(fmt.Sprint(source), func(t *testing.T) {
 			withBareDatabaseDSN(t, func(ctx context.Context, db *sql.DB, dsn string) {
 				install := installer.Installer{DB: db}
-				if source == 15 {
-					archiveReleaseFixture(t, ctx, dsn, "plain", source)
-				} else {
+				if source == installer.FormatVersion {
 					require.NoError(t, install.Apply(ctx))
+				} else {
+					archiveReleaseFixture(t, ctx, dsn, "plain", source)
 				}
 				for _, drift := range []struct {
 					name, change, restore, diagnostic string
@@ -283,7 +284,7 @@ func TestLeaseDefinitionDriftRejected(t *testing.T) {
 						_, err = install.Preflight(ctx)
 						require.ErrorContains(t, err, drift.diagnostic)
 						var confirmation installer.CommitConfirmation
-						if source == 15 {
+						if source < installer.FormatVersion {
 							confirmation, err = install.MigrateWithReport(ctx, nil)
 						} else {
 							confirmation, err = install.ApplyWithReport(ctx, nil)
@@ -316,10 +317,10 @@ func TestLastLeaseUpdatedAtFormat15(t *testing.T) {
 				project := archiveProject(t, ctx, db, layout)
 				preflight, err := install.Preflight(ctx)
 				require.NoError(t, err)
-				require.Equal(t, []int{15, 16}, preflight.PhasePath)
-				require.ErrorContains(t, install.Apply(ctx), "offline migration to format 16")
+				require.Equal(t, []int{15, 16, 17}, preflight.PhasePath)
+				require.ErrorContains(t, install.Apply(ctx), "offline migration to format 17")
 				_, err = pgruntime.NewSQLDB(ctx, db, pgruntime.Config{BlobStoreURI: "blobfs://" + t.TempDir()})
-				require.ErrorContains(t, err, "offline migration to format 16")
+				require.ErrorContains(t, err, "offline migration to format 17")
 				_, err = install.MigrateWithReport(ctx, failingReportWriter{})
 				require.ErrorContains(t, err, "injected report export failure")
 				require.Equal(t, beforeSchema, catalogSnapshot(t, ctx, db))

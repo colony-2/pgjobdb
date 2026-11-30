@@ -10,12 +10,12 @@ caller-owned `*sql.DB`; `OpenDSN(ctx, dsn, cfg)` owns the connection. Both
 require a `BlobStoreURI` for chapter artifacts. Call `Close` when finished.
 
 Prepare storage explicitly before opening a runtime. Constructors and server
-startup verify scheduler format 16 and project installation protocol 1; they never
+startup verify scheduler format 17 and project installation protocol 1; they never
 install, convert or seed projects. Every writer requires a real catalog project
 ID. See [PostgreSQL projects](docs/projects.md) for fresh installation, historical
 adoption, inventory/fencing obligations, administration and durable first-use
 admission. Supported scheduler formats 9–15 require explicit conversion; see
-the [offline format 16 upgrade runbook](docs/offline-format-16-upgrade.md).
+the [offline format 17 upgrade runbook](docs/offline-format-17-upgrade.md).
 
 The `github.com/colony-2/pgjobdb/pkg/pgjobdb` package exposes typed scheduler
 operations. Its `installer` subpackage installs and verifies the embedded
@@ -191,4 +191,4 @@ verifying that release so a local workspace cannot substitute another checkout.
 
 Publish the JobDB core and base CLI version first, then this pgjobdb module.
 
-For existing PostgreSQL installations, see the [offline format 16 upgrade runbook](docs/offline-format-16-upgrade.md).
+For existing PostgreSQL installations, see the [offline format 17 upgrade runbook](docs/offline-format-17-upgrade.md).

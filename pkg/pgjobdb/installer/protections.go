@@ -48,7 +48,7 @@ SELECT jsonb_object_agg(key, value) FROM (
 
 func statusViewDigest(version int) string {
 	switch {
-	case version >= FormatVersion:
+	case version >= leaseActivityFormat:
 		return "0b9465b8eb447f695c811867cc7110d4367ac8134a9c66f40dd05cdedaffedcf"
 	case version >= crashBudgetFormat:
 		return "af768ccafbd7030c68a99f77f90020385529caf4234cb0111283f28eeb6162eb"

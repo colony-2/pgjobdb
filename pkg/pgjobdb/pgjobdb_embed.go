@@ -19,6 +19,9 @@ var conversionSQL string
 //go:embed resource_backoff.sql
 var resourceSQL string
 
+//go:embed cell_configuration.sql
+var CellConfigurationSQL string
+
 // TransactionSQL is the installer-owned DDL without transaction delimiters.
 // Callers must validate and exclude writers before applying a historical input.
 var TransactionSQL = strings.TrimSuffix(strings.TrimPrefix(baseSQL, "BEGIN;"), "\n")
@@ -38,7 +41,8 @@ func init() {
 	guard := strings.Index(TransactionSQL, "DO $$ BEGIN")
 	UpgradeSQL = "SET LOCAL search_path = pgjobdb, public;\n" + TransactionSQL[clock:guard] + TransactionSQL[start:end] + conversionSQL + "\n" + discoverySQL + "\n" + resourceSQL
 	finish := strings.TrimSuffix(strings.TrimSpace(TransactionSQL[end:]), "COMMIT;")
-	TransactionSQL = TransactionSQL[:end] + conversionSQL + "\n" + discoverySQL + "\n" + resourceSQL + "\n" + finish
+	installCellSQL := strings.Replace(CellConfigurationSQL, "CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1)
+	TransactionSQL = TransactionSQL[:end] + conversionSQL + "\n" + discoverySQL + "\n" + resourceSQL + "\n" + installCellSQL + "\n" + finish
 	SQL = `BEGIN;
  DO $$ BEGIN
   IF to_regclass('pgjobdb.project_installation') IS NOT NULL THEN
@@ -46,9 +50,11 @@ func init() {
   END IF;
  END $$;
   DO $$ BEGIN
-   IF to_regclass('pgjobdb.installation') IS NOT NULL AND NOT EXISTS (
-      SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('pgjobdb.jobs')
-        AND attname='last_lease_updated_at' AND NOT attisdropped
+   IF to_regclass('pgjobdb.installation') IS NOT NULL AND (
+      to_regclass('pgjobdb.cell_configuration') IS NULL OR NOT EXISTS (
+        SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('pgjobdb.jobs')
+          AND attname='last_lease_updated_at' AND NOT attisdropped
+      )
    ) THEN RAISE EXCEPTION 'existing pgjobdb installation requires explicit verification or offline migration'; END IF;
   END $$;
  ` + TransactionSQL + "\nCOMMIT;"

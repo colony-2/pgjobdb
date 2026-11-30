@@ -73,6 +73,7 @@ type Queryer interface {
 // JobDB tables, foreign tables and partitions instead of asserting false coverage.
 var Tables = map[string]string{
 	"pgjobdb.cell_catalog": "tenant_id", "pgjobdb.cells": "tenant_id", "pgjobdb.cell_names": "tenant_id", "pgjobdb.cell_requests": "tenant_id",
+	cellConfigurationTable:     "tenant_id",
 	"pgjobdb.job_preparations": "tenant_id", "pgjobdb.dependency_waits": "tenant_id", "pgjobdb.dependency_targets": "tenant_id",
 	"pgjobdb.resource_sequences": "tenant_id", "pgjobdb.resource_receipts": "tenant_id",
 	"pgjobdb.jobs": "tenant_id", "pgjobdb.jobs_archive": "tenant_id", "pgjobdb.jobs_trace": "tenant_id", "pgjobdb.lease_events": "tenant_id", "pgjobdb.job_facts": "tenant_id", "pgjobdb.job_client_state": "tenant_id",
@@ -131,7 +132,7 @@ func structure(ctx context.Context, q Queryer, format int) (string, error) {
  UNION ALL SELECT 'view:'||schemaname||'.'||viewname||':'||definition FROM pg_views WHERE schemaname='pgjobdb'
  UNION ALL SELECT 'trigger:'||t.tgrelid::regclass::text||':'||t.tgenabled::text||':'||t.tgfoid::text||':'||pg_get_triggerdef(t.oid) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE NOT t.tgisinternal AND t.tgname IN ('archive_goal_identity','check_active_goal','immutable_goal_id','immutable_retained_goal','project_admission_row','project_admission_truncate','terminal_goals') AND (n.nspname='pgjobdb' OR n.nspname='public' AND c.relname LIKE 'jobdb_%')
  ) objects ORDER BY v COLLATE "C"`
-	if format == leaseActivityFormat {
+	if format >= leaseActivityFormat {
 		query = strings.Replace(query, "p.proname IN (", "p.proname IN ('_archive_resource_state','crash_concern_threshold','scheduler_now',", 1)
 		query = strings.Replace(query, "t.tgname IN (", "t.tgname IN ('archive_resource_state',", 1)
 		query = strings.Replace(query, " ) objects", " UNION ALL SELECT 'invalid_scheduler_clock' WHERE NOT ("+schedulerClockCheck+")\n ) objects", 1)
@@ -179,12 +180,13 @@ func Verify(ctx context.Context, q Queryer) error {
 	var r Receipt
 	var receiptBytes []byte
 	var format int
-	var certified bool
+	var certified, cellCertified bool
 	var priorStructure sql.NullString
 	err := q.QueryRowContext(ctx, `SELECT i.payload,m.format_version,
   to_regclass('pgjobdb.project_scheduler_upgrade') IS NOT NULL,
+  to_regclass('pgjobdb.project_cell_configuration_upgrade') IS NOT NULL,
   row_to_json(i)->>'scheduler_structure'
- FROM pgjobdb.project_installation i CROSS JOIN pgjobdb.installation m WHERE i.singleton=1 AND m.name='pgjobdb'`).Scan(&receiptBytes, &format, &certified, &priorStructure)
+ FROM pgjobdb.project_installation i CROSS JOIN pgjobdb.installation m WHERE i.singleton=1 AND m.name='pgjobdb'`).Scan(&receiptBytes, &format, &certified, &cellCertified, &priorStructure)
 	if err == nil {
 		err = json.Unmarshal(receiptBytes, &r)
 	}
@@ -211,6 +213,12 @@ func Verify(ctx context.Context, q Queryer) error {
 	}
 	if !bytes.Equal(admission, expected) {
 		return fmt.Errorf("project admission projection does not match catalog")
+	}
+	if format == cellConfigurationFormat {
+		return verifyCellConfigurationBinding(ctx, q, r, receiptBytes, certified, cellCertified, priorStructure)
+	}
+	if cellCertified {
+		return fmt.Errorf("unexpected project cell configuration certification for format %d", format)
 	}
 	return verifySchedulerBinding(ctx, q, r, receiptBytes, format, certified, priorStructure)
 }

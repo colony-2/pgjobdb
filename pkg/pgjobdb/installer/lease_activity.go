@@ -12,6 +12,8 @@ import (
 	"github.com/lib/pq"
 )
 
+const leaseActivityFormat = 16
+
 var leaseActivityDefinitions = []string{
 	"_archive_and_delete_job", "_complete_native_locked_job", "_extend_lease",
 	"archive_cancelled_jobs", "claim_append", "claim_native_task", "delete_native_jobs",
@@ -26,7 +28,7 @@ func validateLeaseActivity(ctx context.Context, tx *sql.Tx, format int) error {
 		return err
 	}
 	program := pgsql.UpgradeSQL
-	if format < FormatVersion && total != 0 {
+	if format < leaseActivityFormat && total != 0 {
 		return fmt.Errorf("pgjobdb: unexpected lease activity columns on format %d", format)
 	}
 	switch {
@@ -43,7 +45,7 @@ func validateLeaseActivity(ctx context.Context, tx *sql.Tx, format int) error {
 		if total != 0 || partial {
 			return fmt.Errorf("pgjobdb: partial format-14 definitions are not a supported format-13 source")
 		}
-	case format < FormatVersion:
+	case format < leaseActivityFormat:
 		program = pgsql.HistoricalLeaseSQL
 	case total != 2 || valid != 2:
 		return fmt.Errorf("pgjobdb: unsupported or incomplete format 16: expected nullable last_lease_updated_at TIMESTAMPTZ with no default on jobs and jobs_archive")

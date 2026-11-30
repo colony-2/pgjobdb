@@ -9,20 +9,20 @@ CREATE OR REPLACE FUNCTION pgjobdb.scheduler_now() RETURNS TIMESTAMPTZ LANGUAGE 
 
 DO $$ BEGIN
  IF to_regclass('pgjobdb.installation') IS NOT NULL THEN
-  IF (SELECT format_version FROM pgjobdb.installation WHERE name='pgjobdb') <> 16 THEN
-   RAISE EXCEPTION 'unsupported pgjobdb format; explicit offline migration to format 16 required';
+  IF (SELECT format_version FROM pgjobdb.installation WHERE name='pgjobdb') <> 17 THEN
+   RAISE EXCEPTION 'unsupported pgjobdb format; explicit offline migration to format 17 required';
   END IF;
  END IF;
 END $$;
 
 CREATE TABLE IF NOT EXISTS pgjobdb.installation (
     name TEXT PRIMARY KEY CHECK (name = 'pgjobdb'),
-    format_version INTEGER NOT NULL CHECK (format_version = 16),
+    format_version INTEGER NOT NULL CHECK (format_version = 17),
     installed_at TIMESTAMPTZ NOT NULL DEFAULT pgjobdb.scheduler_now()
 );
 
 INSERT INTO pgjobdb.installation (name, format_version)
-SELECT 'pgjobdb',16 WHERE NOT EXISTS(SELECT 1 FROM pgjobdb.installation WHERE name='pgjobdb');
+SELECT 'pgjobdb',17 WHERE NOT EXISTS(SELECT 1 FROM pgjobdb.installation WHERE name='pgjobdb');
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
@@ -2664,6 +2664,6 @@ RETURNS VOID LANGUAGE sql AS $$
 $$;
 
 ALTER TABLE pgjobdb.installation DROP CONSTRAINT IF EXISTS installation_format_version_check;
-UPDATE pgjobdb.installation SET format_version=16;
-ALTER TABLE pgjobdb.installation ADD CONSTRAINT installation_format_version_check CHECK(format_version=16);
+UPDATE pgjobdb.installation SET format_version=17;
+ALTER TABLE pgjobdb.installation ADD CONSTRAINT installation_format_version_check CHECK(format_version=17);
 COMMIT;

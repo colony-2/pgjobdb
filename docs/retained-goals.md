@@ -33,13 +33,14 @@ those gaps and unpublished preparations.
 
 ## Supported installations
 
-Fresh Apply creates format 16. Apply, ApplyWithReport and `runtime.NewSQLDB`
-reject authentic formats 9–15 unchanged until an explicit offline migration.
+Fresh Apply creates format 17. Apply, ApplyWithReport and `runtime.NewSQLDB`
+reject authentic formats 9–16 unchanged until an [explicit offline migration](offline-format-17-upgrade.md).
 `Installer.MigrateWithReport` composes the retained-goal conversion for formats
 9–12, the countdown conversion for pre-14 sources, the format-15 archive
-marker, and the format-16 lease activity projection in one transaction. Format
-14 adds the archive marker without modifying stored crash credit. Format 15
-retains the existing archive marker and values. Reapplication preserves identities.
+marker, the format-16 lease activity projection, and the format-17 cell
+configuration store in one transaction. The archive marker upgrade does not
+modify stored crash credit; later stages preserve the marker and its values.
+Reapplication preserves identities.
 See [resource waits and upgrade commands](resource-backoff.md). Verify requires the retained contract and rejects either
 removed table, any retired mutation overload, damaged protection and inconsistent
 mirrors. Formats 1–8, future formats, old `pgwf`, unmarked, corrupt and incomplete
