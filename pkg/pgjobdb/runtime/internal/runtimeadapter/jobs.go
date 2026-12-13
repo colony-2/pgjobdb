@@ -69,6 +69,10 @@ func (s Scheduler) GetJob(ctx context.Context, key jobdb.JobKey) (runtimecore.St
 }
 
 func (s Scheduler) ListJobs(ctx context.Context, req runtimecore.ListJobsRequest) (runtimecore.ListJobsResponse, error) {
+	return s.listJobs(ctx, req, pgjobdb.ListJobSummaries)
+}
+
+func (s Scheduler) listJobs(ctx context.Context, req runtimecore.ListJobsRequest, list func(context.Context, pgjobdb.DB, pgjobdb.ListJobsOptions) (*pgjobdb.ListJobSummariesResult, error)) (runtimecore.ListJobsResponse, error) {
 	opts := pgjobdb.ListJobsOptions{AppendKeys: req.AppendKeys,
 		CellNames: req.CellNames,
 		RootOnly:  req.RootOnly, CreatedAfter: req.CreatedAfter, IncludeHidden: req.IncludeHidden,
@@ -108,7 +112,7 @@ func (s Scheduler) ListJobs(ctx context.Context, req runtimecore.ListJobsRequest
 		return runtimecore.ListJobsResponse{}, err
 	}
 	opts.MetadataPredicates = predicates
-	listed, err := pgjobdb.ListJobSummaries(ctx, s.DB, opts)
+	listed, err := list(ctx, s.DB, opts)
 	if err != nil {
 		return runtimecore.ListJobsResponse{}, err
 	}
@@ -118,9 +122,10 @@ func (s Scheduler) ListJobs(ctx context.Context, req runtimecore.ListJobsRequest
 	}
 	for _, summary := range listed.Jobs {
 		row := runtimecore.StoredJob{CrashBudgetRemaining: summary.CrashBudgetRemaining, ResourceBackoff: summary.ResourceBackoff, ResourceResume: summary.ResourceResume, RecordKind: summary.RecordKind, TerminalFailure: summary.TerminalFailure,
-			Cell:   jobdb.ResolvedCell{Cell: summary.Cell, CellID: summary.CellID, CellRepo: summary.CellRepo},
-			JobKey: jobdb.JobKey{TenantId: string(summary.TenantID), JobId: string(summary.JobID)},
-			Store:  jobdb.JobStore(summary.Store), Status: jobdb.JobStatus(summary.Status),
+			Superseded: summary.Superseded,
+			Cell:       jobdb.ResolvedCell{Cell: summary.Cell, CellID: summary.CellID, CellRepo: summary.CellRepo},
+			JobKey:     jobdb.JobKey{TenantId: string(summary.TenantID), JobId: string(summary.JobID)},
+			Store:      jobdb.JobStore(summary.Store), Status: jobdb.JobStatus(summary.Status),
 			AppendKey: summary.AppendKey, JobType: string(summary.JobType), RouteJobType: string(summary.RouteJobType), WorkKind: runtimecore.WorkKind(summary.WorkKind),
 			AppMetadata: summary.AppMetadata, SchemaHash: summary.SchemaHash, ParentJobID: string(summary.ParentJobID),
 			CreatedAt: summary.CreatedAt, AvailableAt: summary.AvailableAt, ExpiresAt: summary.ExpiresAt,

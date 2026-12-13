@@ -91,12 +91,21 @@ func conformanceRuntimeFactory(t *testing.T) func(testing.TB) *pgjobdbruntime.Ru
 }
 
 func conformanceDSNFactory(t *testing.T) func(testing.TB) string {
+	return databaseDSNFactory(t, "", projectfixture.Prepare)
+}
+
+func databaseDSNFactory(t *testing.T, externalDSN string, prepare func(context.Context, *sql.DB) error) func(testing.TB) string {
 	t.Helper()
-	dsn, stop, err := testsupport.StartEmbeddedPostgres()
-	if err != nil {
-		t.Fatalf("start conformance Postgres: %v", err)
+	dsn := externalDSN
+	if dsn == "" {
+		var stop func()
+		var err error
+		dsn, stop, err = testsupport.StartEmbeddedPostgres()
+		if err != nil {
+			t.Fatalf("start conformance Postgres: %v", err)
+		}
+		t.Cleanup(stop)
 	}
-	t.Cleanup(stop)
 	admin, err := sql.Open("postgres", dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +116,7 @@ func conformanceDSNFactory(t *testing.T) func(testing.TB) string {
 		tb.Helper()
 		ctx, cancel := context.WithTimeout(celltest.Context(context.Background()), time.Minute)
 		defer cancel()
-		database := fmt.Sprintf("conformance_%d", next.Add(1))
+		database := fmt.Sprintf("conformance_%d_%d", time.Now().UnixNano(), next.Add(1))
 		if _, err := admin.ExecContext(ctx, "CREATE DATABASE "+pq.QuoteIdentifier(database)); err != nil {
 			tb.Fatalf("create conformance database: %v", err)
 		}
@@ -127,7 +136,10 @@ func conformanceDSNFactory(t *testing.T) func(testing.TB) string {
 		if err != nil {
 			tb.Fatal(err)
 		}
-		if err = projectfixture.Prepare(ctx, fixtureDB); err != nil {
+		if prepare != nil {
+			err = prepare(ctx, fixtureDB)
+		}
+		if err != nil {
 			fixtureDB.Close()
 			tb.Fatal(err)
 		}

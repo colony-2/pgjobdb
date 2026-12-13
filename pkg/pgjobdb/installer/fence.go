@@ -18,6 +18,7 @@ func participants(ctx context.Context, tx *sql.Tx) ([]participant, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT n.nspname,c.relname,c.relkind,c.oid
  FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
  WHERE (n.nspname='pgjobdb' AND c.relkind IN ('r','p','f')) OR
+ (n.nspname='pgjobdb_supersession' AND c.relkind IN ('r','p','f','v','m')) OR
  (n.nspname='public' AND c.relname IN ('jobdb_project_catalog','jobdb_configuration','jobdb_schemas','jobdb_chapter_stories','jobdb_chapter_chapters','jobdb_chapter_artifacts'))
  ORDER BY n.nspname COLLATE "C", c.relname COLLATE "C"`)
 	if err != nil {
@@ -33,6 +34,12 @@ func participants(ctx context.Context, tx *sql.Tx) ([]participant, error) {
 		result = append(result, table)
 	}
 	return result, rows.Err()
+}
+
+// FenceInstallation excludes PostgreSQL participants for offline maintenance.
+// The caller holds the installation advisory lock and has fenced other writers.
+func FenceInstallation(ctx context.Context, tx *sql.Tx) error {
+	return fenceInstallation(ctx, tx)
 }
 
 func fenceInstallation(ctx context.Context, tx *sql.Tx) error {

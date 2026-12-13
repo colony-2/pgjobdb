@@ -31,7 +31,20 @@ REQUIRED_PROJECT_RUNTIME = {'TestProjectIndependentSharedWriters', 'TestProjectN
 REQUIRED_CONSUMER = {'TestConsumerConstructorCapabilities', 'TestConsumerHTTPRetiresAttachment',
                      'TestConsumerCapabilities', 'TestConsumerReadOnlyHistory',
                      'TestConsumerSignedLeaseAuthority', 'TestConsumerNamespacedAuthority',
-                     'TestTenantConfiguration'}
+                     'TestTenantConfiguration', 'TestSupersessionFormat18Compatibility',
+                     'TestSupersessionInstallerRejectsIncompleteStorage', 'TestPostgresSupersessionAtomicity',
+                     'TestPostgresSupersessionReplay', 'TestSupersessionServingRole',
+                     'TestPostgresSupersessionLinkedCancellation', 'TestPostgresSupersessionConcurrentWriters'}
+REQUIRED_SUPERSESSION_CHILDREN = {
+    'TestSupersessionFormat18Compatibility': ('fresh', 'frozen18', 'migrated17'),
+    'TestSupersessionServingRole': (
+        'fresh_provisioning_rolls_back', 'owner_rejected', 'restricted_login', 'restricted_login/inherited_marker_writer',
+        'restricted_login/role_switch_marker_writer', 'restricted_login/guard_override',
+        'restricted_login/role_admin', 'restricted_login/privileged_login_with_set_role',
+        'restricted_login/privileged_login_with_session_authorization',
+    ),
+    'TestPostgresSupersessionConcurrentWriters': ('equivalent_and_competing', 'complete', 'hide'),
+}
 REQUIRED_GOALS = {'TestFormat18ExactJobLifecycle', 'TestExactJobIndependentCommitOrders',
                   'TestExactJobSimultaneousAdmission', 'TestExactJobSettlementRollbackAndReopen',
                   'TestPostgresExactReservationAndRetention', 'TestPostgresExactIndependentWriters',
@@ -90,7 +103,10 @@ REQUIRED_LIFECYCLE_CHILDREN = {
     'TestPostgresCellLifecycleHTTP': tuple(
         f'{family}/{case}' for family in ('tenants', 'projects') for case in HTTP_LIFECYCLE_CASES
     ),
-    'TestPostgresProjectCommands': ('direct_cell_restore', 'serve_cell_restore'),
+    'TestPostgresProjectCommands': (
+        'initialize_missing_runtime_role', 'initialize_invalid_runtime_role',
+        'initialize_restricted_login', 'enable_supersession', 'direct_cell_restore', 'serve_cell_restore',
+    ),
 }
 REQUIRED_LEASE_CHILDREN = {
     'TestLeaseDefinitionDriftRejected': tuple(
@@ -213,7 +229,7 @@ def validate_outcomes(events, chosen):
         missing_children = expected - set(outcomes)
         if missing_children:
             raise ValueError('missing required resource cases: ' + ', '.join(sorted(missing_children)))
-    required_regressions = {parent + '/' + child for parent, children in (REQUIRED_FORMAT14_REGRESSIONS | REQUIRED_ARCHIVE_CHILDREN | REQUIRED_LIFECYCLE_CHILDREN | REQUIRED_LEASE_CHILDREN | REQUIRED_CELL_CONFIGURATION_INSTALLER | REQUIRED_CELL_CONFIGURATION_RUNTIME).items()
+    required_regressions = {parent + '/' + child for parent, children in (REQUIRED_FORMAT14_REGRESSIONS | REQUIRED_ARCHIVE_CHILDREN | REQUIRED_LIFECYCLE_CHILDREN | REQUIRED_LEASE_CHILDREN | REQUIRED_CELL_CONFIGURATION_INSTALLER | REQUIRED_CELL_CONFIGURATION_RUNTIME | REQUIRED_SUPERSESSION_CHILDREN).items()
                             if parent in chosen for child in children}
     missing = (set(chosen) | required_regressions) - set(outcomes)
     if missing: raise ValueError('missing required test outcomes: ' + ', '.join(sorted(missing)))
@@ -427,6 +443,13 @@ def run(behavior):
                     testenv['PGJOBDB_TEST_CLI'] = str(cli)
                 frozen_http = None
                 if behavior == 'runtime' and INTEGRATION in packages:
+                    for version in (17, 18):
+                        historical = scratch / f'format{version}-supersession-fixture'
+                        cmd = [sys.executable, str(root / 'pkg/pgjobdb/installer/testdata/build_format14_fixture.py'), str(historical), str(version)]
+                        result['commands'].append(cmd)
+                        if execute(cmd, log, cwd=root, env=buildenv) or not historical.is_file():
+                            raise RuntimeError(f'format-{version} supersession fixture compilation prerequisite failed')
+                        testenv[f'PGJOBDB_TEST_FORMAT{version}_FIXTURE'] = str(historical)
                     legacy = scratch / 'legacy-client'
                     cmd = ['go', 'build', '-mod=readonly', '-o', str(legacy), '.']
                     result['commands'].append(cmd)

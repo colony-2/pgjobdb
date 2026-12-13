@@ -18,6 +18,7 @@ import (
 	"github.com/colony-2/jobdb/pkg/jobdb"
 	"github.com/colony-2/jobdb/pkg/jobdb/celltest"
 	"github.com/colony-2/jobdb/pkg/jobdb/projectcatalog"
+	"github.com/colony-2/pgjobdb/internal/projectfixture"
 	"github.com/colony-2/pgjobdb/pkg/pgjobdb"
 	"github.com/colony-2/pgjobdb/pkg/pgjobdb/installer"
 	"github.com/colony-2/pgjobdb/pkg/pgjobdb/projects"
@@ -68,7 +69,7 @@ func create(t *testing.T, ctx context.Context, db *sql.DB, name string) jobdb.Pr
 }
 
 func TestProjectFreshInstallationAndReopen(t *testing.T) {
-	ctx, db, _ := database(t)
+	ctx, db, dsn := database(t)
 	if _, err := pgruntime.NewSQLDB(ctx, db, pgruntime.Config{BlobStoreURI: "blobfs://" + t.TempDir()}); err == nil {
 		t.Fatal("uninstalled open succeeded")
 	}
@@ -78,7 +79,8 @@ func TestProjectFreshInstallationAndReopen(t *testing.T) {
 		t.Fatal("constructor installed storage")
 	}
 	var report bytes.Buffer
-	receipt, err := projects.Initialize(ctx, db, participants, &report)
+	role, servingDSN, _ := projectfixture.ServingLogin(t, db, dsn)
+	receipt, err := projects.InitializeWithOptions(ctx, db, participants, &report, projects.SupersessionOptions{RuntimeRole: role})
 	must(t, err)
 	if report.Len() == 0 || receipt.Protocol != 1 {
 		t.Fatal("missing receipt")
@@ -91,7 +93,7 @@ func TestProjectFreshInstallationAndReopen(t *testing.T) {
 	}
 	cfg := pgruntime.Config{BlobStoreURI: "blobfs://" + t.TempDir()}
 	for range 2 {
-		rt, err := pgruntime.NewSQLDB(ctx, db, cfg)
+		rt, err := pgruntime.OpenDSN(ctx, servingDSN, cfg)
 		must(t, err)
 		must(t, rt.Close(ctx))
 		must(t, projects.Verify(ctx, db))

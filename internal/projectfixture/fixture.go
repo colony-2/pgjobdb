@@ -23,6 +23,14 @@ var Seeds = []projectcatalog.Seed{{ID: "c2", Name: "c2"}, {ID: "40F0meyA7Npn0VoS
 
 // Prepare is called explicitly only on a newly allocated fixture database.
 func Prepare(ctx context.Context, db *sql.DB) error {
+	return prepare(ctx, db, Adopt)
+}
+
+func PrepareWithSupersession(ctx context.Context, db *sql.DB, options projects.SupersessionOptions) error {
+	return prepare(ctx, db, func(ctx context.Context, db *sql.DB) error { return adopt(ctx, db, options) })
+}
+
+func prepare(ctx context.Context, db *sql.DB, install func(context.Context, *sql.DB) error) error {
 	ctx = Context(ctx)
 	if err := (installer.Installer{DB: db}).Apply(ctx); err != nil {
 		return err
@@ -30,11 +38,15 @@ func Prepare(ctx context.Context, db *sql.DB) error {
 	if err := projects.PrepareShared(ctx, db); err != nil {
 		return err
 	}
-	return Adopt(ctx, db)
+	return install(ctx, db)
 }
 
 // Adopt retains the resource inventory and explicitly includes fixture-only IDs.
 func Adopt(ctx context.Context, db *sql.DB) error {
+	return adopt(ctx, db, projects.SupersessionOptions{})
+}
+
+func adopt(ctx context.Context, db *sql.DB, options projects.SupersessionOptions) error {
 	ctx = Context(ctx)
 	in, err := projects.Inspect(ctx, db, Participants)
 	if err != nil {
@@ -54,7 +66,7 @@ func Adopt(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	_, err = projects.Install(ctx, db, in, seeds, io.Discard)
+	_, err = projects.InstallWithOptions(ctx, db, in, seeds, io.Discard, options)
 	return err
 }
 func Control(db *sql.DB) jobdb.ProjectControl { return projects.NewControl(db, nil) }

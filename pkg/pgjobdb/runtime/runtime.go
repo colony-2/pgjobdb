@@ -95,7 +95,8 @@ func NewSQLDB(ctx context.Context, db *sql.DB, cfg Config) (*Runtime, error) {
 	if cfg.BlobStoreURI == "" {
 		return nil, fmt.Errorf("direct runtime: blob store URI is required")
 	}
-	if err := projects.Verify(ctx, db); err != nil {
+	supersession, err := projects.VerifyRuntime(ctx, db)
+	if err != nil {
 		return nil, fmt.Errorf("direct runtime: verify project storage: %w", err)
 	}
 	control := projects.NewControl(db, cfg.CanDeleteProject)
@@ -119,10 +120,15 @@ func NewSQLDB(ctx context.Context, db *sql.DB, cfg Config) (*Runtime, error) {
 	}
 	admission := projectgate.Wrap(ctx, control)
 	local := cellConfigurations{db: db, projects: admission, limits: cfg.ConfigurationLimits.WithDefaults()}
+	native := runtimeadapter.Scheduler{DB: db, Chapters: chapters}
+	var scheduler runtimecore.Scheduler = native
+	if supersession {
+		scheduler = runtimeadapter.SupersessionScheduler{Scheduler: native}
+	}
 	core, err := runtimecore.NewRuntime(runtimecore.Config{Projects: admission,
 		Configurations: configurations, CellConfigurations: local, ConfigurationLimits: cfg.ConfigurationLimits,
 		SecretProvider: cfg.SecretProvider, SecretLimits: cfg.SecretLimits,
-		Scheduler: runtimeadapter.Scheduler{DB: db, Chapters: chapters}, Chapters: chapters, Schemas: schemas,
+		Scheduler: scheduler, Chapters: chapters, Schemas: schemas,
 	})
 	if err != nil {
 		_ = chapters.Close(ctx)

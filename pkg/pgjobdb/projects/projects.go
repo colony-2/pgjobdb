@@ -37,6 +37,7 @@ type Inventory struct {
 	StructureSHA256    string   `json:"structureSHA256"`
 	TenantIDs          []string `json:"tenantIDs"`
 	ExternalIDs        []string `json:"externalIDs"`
+	SupersessionSHA256 string   `json:"supersessionSHA256,omitempty"`
 }
 type Receipt = projectstorage.Receipt
 
@@ -112,7 +113,7 @@ func inspect(ctx context.Context, tx *sql.Tx, participants string, external []st
 			err = fmt.Errorf("unsupported participant arrangement: %s", name)
 			break
 		}
-		if _, known := projectstorage.Tables[name]; !known && name != "pgjobdb.resource_configuration" && name != "pgjobdb.installation" && name != "pgjobdb.project_installation" && name != "public.jobdb_project_catalog" {
+		if _, known := projectstorage.Tables[name]; !known && name != "pgjobdb.resource_configuration" && name != "pgjobdb.installation" && name != "pgjobdb.project_installation" && name != "pgjobdb.project_goal_retirement_upgrade" && name != "pgjobdb.project_cell_configuration_upgrade" && name != "pgjobdb.project_scheduler_upgrade" && name != "public.jobdb_project_catalog" {
 			err = fmt.Errorf("unknown participant table: %s", name)
 			break
 		}
@@ -135,13 +136,19 @@ func inspect(ctx context.Context, tx *sql.Tx, participants string, external []st
 		return in, err
 	}
 	var projectArtifacts bool
-	if err := tx.QueryRowContext(ctx, `SELECT to_regclass('public.jobdb_project_catalog') IS NOT NULL OR to_regclass('pgjobdb.project_installation') IS NOT NULL OR EXISTS(SELECT 1 FROM pg_proc WHERE pronamespace='pgjobdb'::regnamespace AND proname IN ('_project_write_check','_project_row_guard','_project_no_truncate')) OR EXISTS(SELECT 1 FROM pg_trigger WHERE tgname IN ('project_admission_row','project_admission_truncate'))`).Scan(&projectArtifacts); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT to_regclass('public.jobdb_project_catalog') IS NOT NULL
+		OR EXISTS(SELECT FROM pg_class WHERE relnamespace='pgjobdb'::regnamespace AND relname IN ('project_installation','project_goal_retirement_upgrade','project_cell_configuration_upgrade','project_scheduler_upgrade'))
+		OR EXISTS(SELECT FROM pg_proc WHERE pronamespace='pgjobdb'::regnamespace AND proname IN ('_project_write_check','_project_row_guard','_project_no_truncate'))
+		OR EXISTS(SELECT FROM pg_trigger WHERE tgname IN ('project_admission_row','project_admission_truncate'))`).Scan(&projectArtifacts); err != nil {
 		return in, err
 	}
 	if projectArtifacts {
 		if err := projectstorage.Verify(ctx, tx); err != nil {
 			return in, fmt.Errorf("partial or unsupported project installation: %w", err)
 		}
+	}
+	if err := inspectSupersession(ctx, tx, &in, projectArtifacts); err != nil {
+		return in, err
 	}
 	// Server encodes each typed value, including BYTEA and raw JSON tokens. UTC and
 	// ISO dates keep output stable; only these local snapshot settings are changed.
@@ -216,6 +223,14 @@ func inspect(ctx context.Context, tx *sql.Tx, participants string, external []st
 // preparation error can leave infrastructure, never a completion receipt. Do not
 // use Initialize to repair partially prepared or historical databases.
 func Initialize(ctx context.Context, db *sql.DB, participantsSHA256 string, report io.Writer) (Receipt, error) {
+	return initialize(ctx, db, participantsSHA256, report, SupersessionOptions{}, false)
+}
+
+func InitializeWithOptions(ctx context.Context, db *sql.DB, participantsSHA256 string, report io.Writer, options SupersessionOptions) (Receipt, error) {
+	return initialize(ctx, db, participantsSHA256, report, options, true)
+}
+
+func initialize(ctx context.Context, db *sql.DB, participantsSHA256 string, report io.Writer, options SupersessionOptions, provisionServing bool) (Receipt, error) {
 	if err := jobdb.RequireProjectAdministration(ctx); err != nil {
 		return Receipt{}, err
 	}
@@ -227,6 +242,9 @@ func Initialize(ctx context.Context, db *sql.DB, participantsSHA256 string, repo
 	}
 	if db == nil || ctx == nil {
 		return Receipt{}, fmt.Errorf("projects require context and database")
+	}
+	if provisionServing && options.RuntimeRole == "" {
+		return Receipt{}, fmt.Errorf("fresh initialization requires --runtime-role for the restricted serving login")
 	}
 	if db.Stats().MaxOpenConnections == 1 {
 		return Receipt{}, fmt.Errorf("fresh preparation requires at least two pool connections")
@@ -243,11 +261,16 @@ func Initialize(ctx context.Context, db *sql.DB, participantsSHA256 string, repo
 	}
 	defer conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(hashtextextended('pgjobdb.project.initialize',0))`)
 	var occupied bool
-	if err = conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='pgjobdb' OR n.nspname='public' AND c.relname LIKE 'jobdb_%')`).Scan(&occupied); err != nil {
+	if err = conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM pg_namespace WHERE nspname IN ('pgjobdb','pgjobdb_supersession')) OR EXISTS(SELECT FROM pg_class WHERE relnamespace='public'::regnamespace AND relname LIKE 'jobdb_%')`).Scan(&occupied); err != nil {
 		return Receipt{}, err
 	}
 	if occupied {
 		return Receipt{}, fmt.Errorf("initialize requires empty JobDB storage; inspect existing or partial storage explicitly")
+	}
+	if provisionServing {
+		if err = projectstorage.ValidateServingLogin(ctx, conn, options.RuntimeRole); err != nil {
+			return Receipt{}, err
+		}
 	}
 	if err = (installer.Installer{DB: db}).Apply(ctx); err != nil {
 		return Receipt{}, fmt.Errorf("prepare scheduler: %w", err)
@@ -262,7 +285,7 @@ func Initialize(ctx context.Context, db *sql.DB, participantsSHA256 string, repo
 	if len(inventory.TenantIDs) != 0 {
 		return Receipt{}, fmt.Errorf("fresh initialization acquired resources; keep writers fenced")
 	}
-	return Install(ctx, db, inventory, nil, report)
+	return install(ctx, db, inventory, nil, report, options, provisionServing)
 }
 
 // PrepareShared is an explicit maintenance step for historical databases which
@@ -332,6 +355,14 @@ func validateInventory(in Inventory, seeds []projectcatalog.Seed) error {
 // public catalog installation, resource guards and the completion receipt. The
 // report is staged before commit; only a nil return confirms this commit.
 func Install(ctx context.Context, db *sql.DB, in Inventory, seeds []projectcatalog.Seed, report io.Writer) (Receipt, error) {
+	return InstallWithOptions(ctx, db, in, seeds, report, SupersessionOptions{})
+}
+
+func InstallWithOptions(ctx context.Context, db *sql.DB, in Inventory, seeds []projectcatalog.Seed, report io.Writer, options SupersessionOptions) (Receipt, error) {
+	return install(ctx, db, in, seeds, report, options, false)
+}
+
+func install(ctx context.Context, db *sql.DB, in Inventory, seeds []projectcatalog.Seed, report io.Writer, options SupersessionOptions, provisionServing bool) (Receipt, error) {
 	var receipt Receipt
 	if err := jobdb.RequireProjectAdministration(ctx); err != nil {
 		return receipt, err
@@ -361,6 +392,9 @@ func Install(ctx context.Context, db *sql.DB, in Inventory, seeds []projectcatal
 	raw, _ := json.Marshal(in)
 	seedRaw, _ := json.Marshal(seeds)
 	if exists {
+		if provisionServing {
+			return receipt, fmt.Errorf("fresh initialization found an installed project catalog")
+		}
 		receipt, err = projectstorage.ReadReceipt(ctx, tx)
 		if err != nil {
 			return receipt, fmt.Errorf("partial installation receipt: %w", err)
@@ -370,6 +404,9 @@ func Install(ctx context.Context, db *sql.DB, in Inventory, seeds []projectcatal
 			return receipt, jobdb.ErrProjectConflict
 		}
 		if err = projectstorage.Verify(ctx, tx); err != nil {
+			return receipt, err
+		}
+		if _, err = projectstorage.VerifySupersession(ctx, tx); err != nil {
 			return receipt, err
 		}
 		svc := projectcatalog.Service{Store: projectstorage.TxStore{Tx: tx}}
@@ -415,8 +452,21 @@ func Install(ctx context.Context, db *sql.DB, in Inventory, seeds []projectcatal
 	if _, err = tx.ExecContext(ctx, `INSERT INTO pgjobdb.project_installation VALUES(1,$1)`, payload); err != nil {
 		return receipt, err
 	}
+	if provisionServing {
+		if err = projectstorage.ValidateServingLogin(ctx, tx, options.RuntimeRole); err != nil {
+			return receipt, err
+		}
+		if err = projectstorage.ProvisionFreshServingLogin(ctx, tx, options.RuntimeRole); err != nil {
+			return receipt, err
+		}
+	}
 	if err = projectstorage.Verify(ctx, tx); err != nil {
 		return receipt, err
+	}
+	if options.RuntimeRole != "" {
+		if _, err = projectstorage.InstallSupersession(ctx, tx, options.RuntimeRole); err != nil {
+			return receipt, err
+		}
 	}
 	if err = writeReport(report, receipt); err != nil {
 		return receipt, err
@@ -439,11 +489,20 @@ func writeReport(w io.Writer, r Receipt) error {
 	return err
 }
 func Verify(ctx context.Context, db *sql.DB) error {
+	_, err := verify(ctx, db, false)
+	return err
+}
+
+func VerifyRuntime(ctx context.Context, db *sql.DB) (bool, error) {
+	return verify(ctx, db, true)
+}
+
+func verify(ctx context.Context, db *sql.DB, serving bool) (bool, error) {
 	if ctx == nil || db == nil {
-		return fmt.Errorf("projects require context and database")
+		return false, fmt.Errorf("projects require context and database")
 	}
 	if err := (installer.Installer{DB: db}).Verify(ctx); err != nil {
-		return err
+		return false, err
 	}
 	// Hold several sessions at once to expose inconsistent existing pool settings.
 	// Changing a caller-owned pool's configuration after this check is unsupported.
@@ -457,17 +516,31 @@ func Verify(ctx context.Context, db *sql.DB) error {
 			c.Close()
 		}
 	}()
+	var enabled bool
 	for i := 0; i < count; i++ {
 		conn, err := db.Conn(ctx)
 		if err != nil {
-			return err
+			return false, err
 		}
 		conns = append(conns, conn)
 		if err = projectstorage.Verify(ctx, conn); err != nil {
-			return err
+			return false, err
 		}
+		present, err := projectstorage.VerifySupersession(ctx, conn)
+		if err != nil {
+			return false, err
+		}
+		if present && serving {
+			if err := projectstorage.VerifySupersessionServingRole(ctx, conn); err != nil {
+				return false, err
+			}
+		}
+		if i > 0 && enabled != present {
+			return false, fmt.Errorf("supersession installation changed during runtime verification; reopen after maintenance")
+		}
+		enabled = present
 	}
-	return nil
+	return enabled, nil
 }
 func NewControl(db *sql.DB, canDelete func(context.Context, string) error) jobdb.ProjectControl {
 	return projectstorage.Control(db, canDelete)

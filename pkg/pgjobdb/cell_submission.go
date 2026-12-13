@@ -132,7 +132,8 @@ func SubmitJob(ctx context.Context, db DB, req SubmitJobRequest) (out *SubmitJob
 	err = cellTx(ctx, db, string(req.TenantID), func(tx *sql.Tx, s *cellstate.State) error {
 		prep := JobPreparation{Key: jobdb.JobKey{TenantId: string(req.TenantID), JobId: string(req.JobID)}, Cell: req.Cell, CellRepo: req.CellRepo, ParentJobID: string(req.Runtime.ParentJobID)}
 		var prior sql.NullString
-		e := tx.QueryRowContext(ctx, `SELECT requested_cell,requested_repo,cell_id,cell_name,cell_repo,parent_job_id,prior_job_id FROM pgjobdb.job_preparations WHERE tenant_id=$1 AND job_id=$2`, req.TenantID, req.JobID).Scan(&prep.Cell, &prep.CellRepo, &prep.Target.CellID, &prep.Target.Cell, &prep.Target.CellRepo, &prep.ParentJobID, &prior)
+		var descriptor []byte
+		e := tx.QueryRowContext(ctx, `SELECT requested_cell,requested_repo,cell_id,cell_name,cell_repo,parent_job_id,prior_job_id,descriptor FROM pgjobdb.job_preparations WHERE tenant_id=$1 AND job_id=$2`, req.TenantID, req.JobID).Scan(&prep.Cell, &prep.CellRepo, &prep.Target.CellID, &prep.Target.Cell, &prep.Target.CellRepo, &prep.ParentJobID, &prior, &descriptor)
 		if e != nil && !errors.Is(e, sql.ErrNoRows) {
 			return e
 		}
@@ -168,7 +169,13 @@ func SubmitJob(ctx context.Context, db DB, req SubmitJobRequest) (out *SubmitJob
 		}
 		req.Target = target
 		out, e = submitJob(ctx, tx, req)
+		if e == nil && out.Created && len(descriptor) != 0 {
+			e = publishHandoff(ctx, tx, prep.Key, descriptor)
+		}
 		return e
 	})
+	if err != nil {
+		out = nil
+	}
 	return
 }

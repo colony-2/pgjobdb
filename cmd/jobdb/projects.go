@@ -52,9 +52,11 @@ func newPostgresProjectsCmd() *cobra.Command {
 	inspect.Flags().StringVar(&participants, "participants-sha256", "", "SHA-256 of reviewed external participant inventory")
 	inspect.Flags().StringSliceVar(&externalIDs, "external-id", nil, "explicit external-only immutable identity (repeatable)")
 	var freshParticipants string
+	var runtimeRole string
+	installation.PersistentFlags().StringVar(&runtimeRole, "runtime-role", "", "Existing PostgreSQL serving role to grant supersession access")
 	initialize := &cobra.Command{Use: "initialize", Args: cobra.NoArgs, Short: "Prepare empty storage with zero projects", RunE: func(cmd *cobra.Command, _ []string) error {
 		return open(cmd, func(ctx context.Context, db *sql.DB) error {
-			receipt, err := projects.Initialize(ctx, db, freshParticipants, cmd.ErrOrStderr())
+			receipt, err := projects.InitializeWithOptions(ctx, db, freshParticipants, cmd.ErrOrStderr(), projects.SupersessionOptions{RuntimeRole: runtimeRole})
 			if err != nil {
 				return err
 			}
@@ -82,7 +84,7 @@ func newPostgresProjectsCmd() *cobra.Command {
 			return err
 		}
 		return open(cmd, func(ctx context.Context, db *sql.DB) error {
-			receipt, err := projects.Install(ctx, db, in, seeds, cmd.ErrOrStderr())
+			receipt, err := projects.InstallWithOptions(ctx, db, in, seeds, cmd.ErrOrStderr(), projects.SupersessionOptions{RuntimeRole: runtimeRole})
 			if err != nil {
 				return err
 			}
@@ -91,7 +93,16 @@ func newPostgresProjectsCmd() *cobra.Command {
 	}}
 	install.Flags().StringVar(&inventoryFile, "inventory", "", "saved, reviewed inventory JSON")
 	install.Flags().StringArrayVar(&mappings, "seed", nil, "approved ID=NAME mapping; c2 and 0 may use their literal ID (repeatable)")
-	installation.AddCommand(initialize, inspect, install, prepare)
+	enableSupersession := &cobra.Command{Use: "enable-supersession", Args: cobra.NoArgs, Short: "Enable durable supersession on certified format-18 storage with writers stopped", RunE: func(cmd *cobra.Command, _ []string) error {
+		return open(cmd, func(ctx context.Context, db *sql.DB) error {
+			receipt, err := projects.EnableSupersession(ctx, db, cmd.ErrOrStderr(), projects.SupersessionOptions{RuntimeRole: runtimeRole})
+			if err != nil {
+				return err
+			}
+			return emit(cmd, map[string]any{"committed": true, "receipt": receipt})
+		})
+	}}
+	installation.AddCommand(initialize, inspect, install, prepare, enableSupersession)
 	var name, requestID, description, metadata string
 	create := &cobra.Command{Use: "create", Args: cobra.NoArgs, Short: "Create a project using explicit local operator authority", RunE: func(cmd *cobra.Command, _ []string) error {
 		if requestID == "" {

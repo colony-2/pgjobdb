@@ -123,6 +123,7 @@ SELECT jsonb_build_object(
     'cancel_requested',n.cancel_requested,'completion_status',n.completion_status,
     'completion_detail',n.completion_detail,
     'client_payload_revision',c.revision,
+    /* supersession fields */
     'blocking_wait_summary',CASE WHEN w.wait_id IS NOT NULL
         THEN jsonb_strip_nulls(jsonb_build_object('waitId',w.wait_id,'deadline',w.deadline_exact)) END
 ), c.client_payload
@@ -131,4 +132,5 @@ JOIN pgjobdb.job_client_state c ON c.tenant_id=n.tenant_id AND c.job_id=n.job_id
 LEFT JOIN pgjobdb.dependency_waits w ON n.store='ACTIVE' AND NOT n.cancel_requested
     AND w.tenant_id=n.tenant_id AND w.job_id=n.job_id AND w.wait_id=n.dependency_wait_id
     AND w.state='PENDING' AND (w.deadline IS NULL OR w.deadline>p_now)
+/* supersession join */
 ORDER BY n.created_at DESC,n.tenant_id DESC,n.job_id DESC

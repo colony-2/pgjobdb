@@ -54,7 +54,7 @@ func (s Scheduler) CreateJob(ctx context.Context, req runtimecore.CreateJobReque
 func (s Scheduler) CancelJob(ctx context.Context, req runtimecore.CancelJobMutation) (runtimecore.StoredJob, error) {
 	if err := pgjobdb.CancelJob(ctx, s.DB, pgjobdb.CancelJobRequest{
 		TenantID: pgjobdb.TenantID(req.JobKey.TenantId), JobID: pgjobdb.JobID(req.JobKey.JobId),
-		WorkerID: pgjobdb.WorkerID(req.WorkerID), Reason: req.Reason,
+		WorkerID: pgjobdb.WorkerID(req.WorkerID), Reason: req.Reason, Superseded: req.Superseded,
 	}); err != nil {
 		return runtimecore.StoredJob{}, err
 	}

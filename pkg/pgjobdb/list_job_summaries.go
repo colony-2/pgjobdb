@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/colony-2/jobdb/pkg/jobdb"
@@ -15,6 +16,7 @@ import (
 // membership enumeration or evaluated dependency explanations. Stored payloads,
 // policy, task coordinates, prerequisites, and completion detail are included.
 type JobListSummary struct {
+	Superseded           string                           `json:"superseded,omitempty"`
 	CrashBudgetRemaining *int64                           `json:"crash_budget_remaining"`
 	ResourceBackoff      *jobdb.ResourceBackoffCapability `json:"resource_backoff"`
 	ResourceResume       *jobdb.ResourceResume            `json:"resource_resume"`
@@ -65,10 +67,25 @@ type ListJobSummariesResult struct {
 //go:embed compact_job_lists.sql
 var compactJobListSQL string
 
+var compactJobListSupersessionSQL = strings.NewReplacer(
+	"/* supersession fields */", "'superseded',l.successor_id,",
+	"/* supersession join */", "LEFT JOIN pgjobdb_supersession.links l ON l.tenant_id=n.tenant_id AND l.predecessor_id=n.job_id AND n.hidden_at IS NULL",
+).Replace(compactJobListSQL)
+
 // ListJobSummaries fetches stored fields with one set-based query, without
 // enrichment. Dependency deadlines use the same time as job eligibility.
 func ListJobSummaries(ctx context.Context, db DB, opts ListJobsOptions) (*ListJobSummariesResult, error) {
-	page, err := listJobs(ctx, db, opts, compactJobListSQL, func(rows *sql.Rows) (JobListSummary, error) {
+	return listJobSummaries(ctx, db, opts, compactJobListSQL)
+}
+
+// ListJobSummariesWithSupersession includes the raw immediate link for an
+// adapter that has verified storage and will apply exact-job read authorization.
+func ListJobSummariesWithSupersession(ctx context.Context, db DB, opts ListJobsOptions) (*ListJobSummariesResult, error) {
+	return listJobSummaries(ctx, db, opts, compactJobListSupersessionSQL)
+}
+
+func listJobSummaries(ctx context.Context, db DB, opts ListJobsOptions, query string) (*ListJobSummariesResult, error) {
+	page, err := listJobs(ctx, db, opts, query, func(rows *sql.Rows) (JobListSummary, error) {
 		var item JobListSummary
 		// Keep the payload outside the JSONB summary to preserve its raw JSON.
 		var raw, payload []byte

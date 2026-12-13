@@ -8,7 +8,7 @@ preserves historical bytes.
 `runtime.NewSQLDB`, `OpenDSN`, `direct` and `serve` only open prepared storage.
 They refuse missing, partial, damaged or unsupported project installations. They
 never initialize a database, convert scheduler formats or import projects.
-Scheduler format is 14; project installation has independent protocol 1.
+Scheduler format is 18; project installation has independent protocol 1.
 
 ## Prepare empty storage
 
@@ -19,17 +19,25 @@ immutable IDs, owners and fencing evidence in a separately reviewed document.
 `--participants-sha256` binds the SHA-256 of that document; a digest does not prove
 its completeness or establish a fleet fence. Keep its original content and keys.
 
-With a database that contains no JobDB storage:
+Use a database that contains no JobDB storage. First create a separate PostgreSQL
+login for serving, with `LOGIN` and `CONNECT` and no administrative privileges or
+membership in the operator role. Configure its credentials and authentication
+through PostgreSQL. The operator must own the fresh storage and be able to assign
+the shared chapter and schema tables to the serving role.
 
 ```sh
-jobdb project postgres installation initialize \
-  --participants-sha256 "$PARTICIPANTS_SHA256"
-jobdb project postgres create --name example --request-id "$REQUEST_ID"
+jobdb project postgres --postgres-dsn "$OPERATOR_DSN" installation initialize \
+  --participants-sha256 "$PARTICIPANTS_SHA256" --runtime-role "$SERVING_ROLE"
+jobdb project postgres --postgres-dsn "$OPERATOR_DSN" create \
+  --name example --request-id "$REQUEST_ID"
 ```
 
-These commands use `JOBDB_POSTGRES_DSN`, or an explicit `--postgres-dsn`. Local DSN
-access is explicit operator authority. Initialization prepares scheduler/shared
-storage and installs **zero** projects. Project creation returns the generated
+Local operator DSN access is explicit operator authority. Initialization prepares
+scheduler and shared storage, grants the supplied login base and supersession
+access, and installs **zero** projects. Missing roles fail before preparation;
+failed provisioning does not commit the project receipt or supersession storage.
+Start `direct` or `serve` with `JOBDB_POSTGRES_DSN` set to the serving login's DSN,
+not the operator's DSN. Project creation returns the generated
 immutable ID and a retained receipt. If omitted, the creation request ID is printed
 to stderr before any database work; save it and reuse it after uncertainty.
 
@@ -79,7 +87,10 @@ retains name `c2`. Imported projects are permanently sealed. The installer takes
 NOWAIT exclusive participant-table locks, rechecks the approved inventory, and
 atomically commits catalog, guards and a completion receipt. Busy writers, changed
 content, report failure and invalid mappings leave no completion. Empty/partial
-project artifacts and future protocols are refused without repair.
+project artifacts and future protocols are refused without repair. Adoption
+without `--runtime-role` leaves supersession off. To enable it at adoption, pass
+the existing restricted serving login with its base-store privileges already
+configured, or [enable it later during maintenance](supersession.md).
 
 The report on stderr is staged **before** commit. Only a successful result with
 `committed:true` confirms the operation. After an uncertain result, retry the same

@@ -441,7 +441,7 @@ class SelectionTests(NativeRunnerSimulation):
                 runs, pending = [], []
                 def command(argv, log, **kwargs):
                     if argv[:2] == ['go', 'list']: kwargs['stdout'].write(verify.INTEGRATION + '\n')
-                    elif argv[-1] == '17-http': Path(argv[-2]).touch()
+                    elif argv[-1] in ('17-http', '17', '18'): Path(argv[-2]).touch()
                     elif Path(argv[0]).name == 'format17-http':
                         kwargs['stdout'].write('--- PASS: TestResourceBackoffHTTPPostgres/H08_pre_eagain_client (0.01s)\n')
                     elif argv[0] == 'go' and argv[1] in ('build', 'test'): Path(argv[argv.index('-o')+1]).touch()
@@ -482,7 +482,7 @@ class SelectionTests(NativeRunnerSimulation):
                 binaries, stages = [], []
 
                 def command(argv, log, **kwargs):
-                    if argv[-1] == '17-http':
+                    if argv[-1] in ('17-http', '17', '18'):
                         self.assertEqual(behavior, 'runtime')
                         Path(argv[-2]).touch()
                     elif Path(argv[0]).name == 'format17-http':

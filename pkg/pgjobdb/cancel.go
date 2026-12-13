@@ -3,13 +3,16 @@ package pgjobdb
 import (
 	"context"
 	"fmt"
+
+	"github.com/colony-2/jobdb/pkg/jobdb"
 )
 
 type CancelJobRequest struct {
-	TenantID TenantID
-	JobID    JobID
-	WorkerID WorkerID
-	Reason   string
+	TenantID   TenantID
+	JobID      JobID
+	WorkerID   WorkerID
+	Reason     string
+	Superseded string
 }
 
 func CancelJob(ctx context.Context, db DB, req CancelJobRequest) error {
@@ -18,6 +21,10 @@ func CancelJob(ctx context.Context, db DB, req CancelJobRequest) error {
 	}
 	if req.TenantID == "" || req.JobID == "" || req.WorkerID == "" {
 		return fmt.Errorf("pgjobdb: cancel requires tenant, job, and worker ids")
+	}
+	if req.Superseded != "" {
+		_, err := cancelLinked(ctx, db, jobdb.JobKey{TenantId: string(req.TenantID), JobId: string(req.JobID)}, req.Superseded, req.WorkerID, req.Reason, nil)
+		return err
 	}
 	if err := AdmitProjectWrite(ctx, db, string(req.TenantID)); err != nil {
 		return err
