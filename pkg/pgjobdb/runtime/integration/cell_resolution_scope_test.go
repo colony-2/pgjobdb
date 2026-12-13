@@ -117,10 +117,10 @@ func TestRemoteLeaseCellResolutionScope(t *testing.T) {
 	}}
 	require.NoError(t, supplied.Complete(ctx, jobdb.CompleteExecutionRequest{Status: "failed_app", Chapter: &chapter}))
 	restarted, err := client.SubmitRestartJob(ctx, jobdb.SubmitRestartJobRequest{Job: jobdb.SubmitRestartJob{
-		PriorJobKey: job.JobKey, Cell: "gitvend", JobID: "restarted", LastStepToKeep: 0, ShareGoal: true,
+		PriorJobKey: job.JobKey, Cell: "gitvend", JobID: "restarted", LastStepToKeep: 0,
 	}})
 	require.NoError(t, err)
-	require.Equal(t, job.GoalID, restarted.GoalID)
+	require.NotEqual(t, job.JobKey, restarted.JobKey)
 	oldChapter, err := client.GetChapter(ctx, jobdb.ChapterRef{JobKey: job.JobKey, Ordinal: 0})
 	require.NoError(t, err)
 	newChapter, err := client.GetChapter(ctx, jobdb.ChapterRef{JobKey: restarted.JobKey, Ordinal: 0})

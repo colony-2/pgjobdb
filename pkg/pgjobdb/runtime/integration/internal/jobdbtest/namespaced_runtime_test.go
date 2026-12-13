@@ -25,8 +25,10 @@ func assertConsumerOnly(t *testing.T, value any) {
 	require.False(t, attachment)
 	_, legacy := value.(jobdb.WorkflowRuntime)
 	require.True(t, legacy)
-	_, goals := value.(jobdb.GoalRuntime)
-	require.True(t, goals)
+	for _, obsolete := range []string{"GetGoal", "ListGoals", "FailGoal", "SupportsPrimaryGoalSelection", "JobGoalCapabilities"} {
+		_, ok := reflect.TypeOf(value).MethodByName(obsolete)
+		require.False(t, ok, obsolete)
+	}
 }
 func TestNamespacedAbsentCapabilities(t *testing.T) {
 	value := newTenantNamespacedRuntime(toy.New(toy.WithProjects(celltest.UnrestrictedProjects{})), "ns-")
@@ -38,8 +40,6 @@ func TestNamespacedAbsentCapabilities(t *testing.T) {
 	_, ok = value.(jobdb.JobDeletionRuntime)
 	require.False(t, ok)
 	_, ok = value.(jobdb.LeaseDelegator)
-	require.False(t, ok)
-	_, ok = value.(jobdb.PrimaryGoalSelectionCapability)
 	require.False(t, ok)
 	_, ok = value.(devSecretAdmin)
 	require.False(t, ok)
@@ -177,7 +177,7 @@ func TestNamespacedEnginePreservesCapabilities(t *testing.T) {
 	require.NoError(t, err)
 	h, err := engine.SubmitJob(ctx, jobdb.SubmitJob{TenantId: "tenant", Cell: "test", CellRepo: "example.test/test", JobType: "work", Data: jobdb.NewTaskDataOrPanic(nil), Schema: &jobdb.JobSchemaSelector{Schema: json.RawMessage(`{"chapterShape":{"type":"object"}}`)}})
 	require.NoError(t, err)
-	require.NotEmpty(t, h.GoalID)
+	require.NotEmpty(t, h.JobKey.JobId)
 	assertConsumerOnly(t, value)
 }
 
@@ -235,17 +235,15 @@ func TestNamespacedAbsentSelectionAndSchema(t *testing.T) {
 	defer server.Close()
 	client, err := remote.New(server.URL, server.Client())
 	require.NoError(t, err)
-	h, err := celltest.Submit(client, ctx, jobdb.SubmitJobRequest{Job: jobdb.SubmitJob{TenantId: "tenant", Cell: "test", CellRepo: "example.test/test", JobID: "source", JobType: "work", Data: jobdb.NewTaskDataOrPanic(nil)}})
+	_, err = celltest.Submit(client, ctx, jobdb.SubmitJobRequest{Job: jobdb.SubmitJob{TenantId: "tenant", Cell: "test", CellRepo: "example.test/test", JobID: "source", JobType: "work", Data: jobdb.NewTaskDataOrPanic(nil)}})
 	require.NoError(t, err)
-	_, err = client.SubmitJob(ctx, jobdb.SubmitJobRequest{Job: jobdb.SubmitJob{TenantId: "tenant", Cell: "test", GoalID: h.GoalID, JobID: "unsupported", JobType: "work", Data: jobdb.NewTaskDataOrPanic(nil)}})
+	_, err = client.SubmitJob(ctx, jobdb.SubmitJobRequest{Job: jobdb.SubmitJob{TenantId: "tenant", Cell: "test", GoalID: "obsolete", JobID: "unsupported", JobType: "work", Data: jobdb.NewTaskDataOrPanic(nil)}})
 	require.ErrorIs(t, err, jobdb.ErrPrimaryGoalSelectionUnsupported)
 	_, err = underlying.GetJob(ctx, jobdb.JobKey{TenantId: "selection-tenant", JobId: "unsupported"})
 	require.ErrorIs(t, err, jobdb.ErrJobNotFound)
 	_, err = client.RegisterJobSchema(ctx, jobdb.RegisterJobSchemaRequest{TenantId: "tenant", Schema: json.RawMessage(`{}`)})
 	require.Error(t, err)
 	_, ok := any(value).(jobdb.JobSchemaRegistry)
-	require.False(t, ok)
-	_, ok = any(value).(jobdb.PrimaryGoalSelectionCapability)
 	require.False(t, ok)
 }
 
@@ -283,7 +281,7 @@ func TestNamespacedHarnessConsumers(t *testing.T) {
 			require.EqualValues(t, 1, deleted.DeletedCount)
 			history, err := jobdb.GetJobRun(ctx, struct{ jobdb.JobRunReader }{built.Runtime}, jobdb.GetJobRunRequest{JobKey: h.JobKey})
 			require.NoError(t, err)
-			require.Equal(t, h.GoalID, history.Job.GoalID)
+			require.Equal(t, h.JobKey, history.Job.JobKey)
 
 		})
 	}

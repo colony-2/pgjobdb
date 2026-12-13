@@ -10,115 +10,25 @@ import (
 	"github.com/lib/pq"
 )
 
-func ListGoals(ctx context.Context, db DB, req jobdb.ListGoalsRequest) (jobdb.ListGoalsResponse, error) {
-	out := jobdb.ListGoalsResponse{Goals: []jobdb.GoalSummary{}}
-	if err := req.Validate(); err != nil {
-		return out, err
-	}
-	if err := validateDB(ctx, db); err != nil {
-		return out, err
-	}
-	size := jobdb.DiscoveryPageSize(req.PageSize)
-	filter := req
-	filter.PageToken = ""
-	filter.PageSize = 0
-	scope, err := jobdb.DiscoveryPageScope(filter)
-	if err != nil {
-		return out, err
-	}
-	after, err := jobdb.DecodeDiscoveryPage(req.PageToken, scope, 1)
-	if err != nil {
-		return out, err
-	}
-	args := []any{req.TenantId, after[0]}
-	where := []string{"g.tenant_id=$1", `g.goal_id COLLATE "C">$2`}
-	bind := func(v any) string { args = append(args, v); return fmt.Sprintf("$%d", len(args)) }
-	if len(req.GoalIDs) > 0 {
-		where = append(where, "g.goal_id=ANY("+bind(pq.Array(req.GoalIDs))+"::text[])")
-	}
-	if len(req.States) > 0 {
-		states := []string{}
-		for _, s := range req.States {
-			states = append(states, string(s))
-		}
-		where = append(where, "g.state=ANY("+bind(pq.Array(states))+"::text[])")
-	}
-	if req.CreatedAfter != nil {
-		where = append(where, "g.created_at>="+bind(*req.CreatedAfter))
-	}
-	if req.CreatedBefore != nil {
-		where = append(where, "g.created_at<="+bind(*req.CreatedBefore))
-	}
-	if req.UpdatedAfter != nil {
-		where = append(where, "g.updated_at>="+bind(*req.UpdatedAfter))
-	}
-	if req.UpdatedBefore != nil {
-		where = append(where, "g.updated_at<="+bind(*req.UpdatedBefore))
-	}
-	if f := req.Candidate; f != nil {
-		sub := []string{"f.tenant_id=g.tenant_id", "f.job_id=m.job_id"}
-		if len(f.JobIDs) > 0 {
-			sub = append(sub, "f.job_id=ANY("+bind(pq.Array(f.JobIDs))+"::text[])")
-		}
-		if len(f.JobTypes) > 0 {
-			sub = append(sub, "f.job_type=ANY("+bind(pq.Array(f.JobTypes))+"::text[])")
-		}
-		for _, p := range f.MetadataEquals {
-			vals := []string{}
-			path := bind(pq.Array(p.Path))
-			for _, v := range p.Values {
-				raw, e := json.Marshal(v)
-				if e != nil {
-					return out, fmt.Errorf("%w: invalid metadata value", jobdb.ErrInvalidDependency)
-				}
-				vals = append(vals, "f.app_metadata #> "+path+"::text[] = "+bind(string(raw))+"::jsonb")
-			}
-			sub = append(sub, "("+strings.Join(vals, " OR ")+")")
-		}
-		where = append(where, "EXISTS (SELECT 1 FROM pgjobdb._goal_members(g.tenant_id,g.goal_id) m JOIN pgjobdb.job_facts f ON "+strings.Join(sub, " AND ")+")")
-	}
-	limit := bind(size + 1)
-	query := `WITH page AS MATERIALIZED (SELECT g.tenant_id,g.goal_id FROM pgjobdb.retained_goal_projection g WHERE ` + strings.Join(where, " AND ") + ` ORDER BY g.goal_id COLLATE "C" LIMIT ` + limit + `)
- SELECT pgjobdb.goal_info(p.tenant_id,p.goal_id) || jsonb_build_object(
- 'candidateCount',n.total,'nonTerminalCandidateCount',n.nonterminal,
- 'terminalCandidateCount',n.terminal,'unavailableCandidateCount',n.unavailable)
- FROM page p CROSS JOIN LATERAL (
- SELECT count(*) total,count(*) FILTER(WHERE a.job_id IS NULL AND f.job_id IS NOT NULL) nonterminal,
- count(*) FILTER(WHERE a.job_id IS NOT NULL) terminal,count(*) FILTER(WHERE f.job_id IS NULL) unavailable
- FROM pgjobdb._goal_members(p.tenant_id,p.goal_id) m
- LEFT JOIN pgjobdb.job_facts f ON f.tenant_id=p.tenant_id AND f.job_id=m.job_id
- LEFT JOIN pgjobdb.jobs_archive a ON a.tenant_id=p.tenant_id AND a.job_id=m.job_id) n ORDER BY p.goal_id COLLATE "C"`
-	rows, err := db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return out, goalError(err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var raw []byte
-		var g jobdb.GoalSummary
-		if err = rows.Scan(&raw); err != nil {
-			return out, err
-		}
-		if err = json.Unmarshal(raw, &g); err != nil {
-			return out, err
-		}
-		normalizeDiscoveryGoal(&g.GoalInfo)
-		out.Goals = append(out.Goals, g)
-	}
-	if err = rows.Err(); err != nil {
-		return out, err
-	}
-	if len(out.Goals) > size {
-		out.Goals = out.Goals[:size]
-		out.NextPageToken = jobdb.EncodeDiscoveryPage(scope, out.Goals[size-1].GoalKey.GoalID)
-	}
-	return out, nil
+func ListGoals(context.Context, DB, jobdb.ListGoalsRequest) (jobdb.ListGoalsResponse, error) {
+	return jobdb.ListGoalsResponse{}, jobdb.ErrJobGoalSemanticsUnsupported
 }
 
 func ListDependencyWaits(ctx context.Context, db DB, req jobdb.ListDependencyWaitsRequest) (jobdb.ListDependencyWaitsResponse, error) {
 	out := jobdb.ListDependencyWaitsResponse{Waits: []jobdb.DependencyWaitInfo{}}
 	if err := req.Validate(); err != nil {
 		return out, err
+	}
+	if req.Target != nil {
+		if req.Target.GoalID != "" || req.Target.JobID == "" {
+			return out, jobdb.ErrInvalidDependency
+		}
+		if !readableWaitJob(ctx, req.TenantId, req.Target.JobID) {
+			return out, jobdb.ErrCellForbidden
+		}
+	}
+	if req.ConsumerJobID != "" && !readableWaitJob(ctx, req.TenantId, req.ConsumerJobID) {
+		return out, jobdb.ErrCellForbidden
 	}
 	if err := validateDB(ctx, db); err != nil {
 		return out, err
@@ -138,18 +48,16 @@ func ListDependencyWaits(ctx context.Context, db DB, req jobdb.ListDependencyWai
 	args := []any{req.TenantId, after[0], after[1]}
 	where := []string{"w.tenant_id=$1", `(w.job_id COLLATE "C",w.wait_id COLLATE "C")>($2,$3)`}
 	bind := func(v any) string { args = append(args, v); return fmt.Sprintf("$%d", len(args)) }
-	from := "pgjobdb.dependency_waits w"
+	from := "pgjobdb.dependency_waits w JOIN pgjobdb.job_facts f USING(tenant_id,job_id)"
+	where = append(where, "f.hidden_at IS NULL")
 	if req.ConsumerJobID != "" {
 		where = append(where, "w.job_id="+bind(req.ConsumerJobID))
 	}
 	projected := []string{"true"}
 	if req.Target != nil {
 		from += " JOIN pgjobdb.dependency_targets t USING(tenant_id,job_id,wait_id)"
-		kind, id := "job", req.Target.JobID
-		if req.Target.GoalID != "" {
-			kind, id = "goal", req.Target.GoalID
-		}
-		where = append(where, "w.state='PENDING'", "t.target_kind="+bind(kind), "t.target_id="+bind(id))
+		where = append(where, "w.state='PENDING'", "t.target_kind='job'", "t.target_id="+bind(req.Target.JobID),
+			"EXISTS (SELECT FROM pgjobdb.job_facts target WHERE target.tenant_id=w.tenant_id AND target.job_id=t.target_id AND target.hidden_at IS NULL)")
 		target, _ := json.Marshal(req.Target)
 		projected = append(projected, "outcome->>'state'='PENDING'", "EXISTS(SELECT 1 FROM jsonb_array_elements(outcome->'dependencies') d WHERE d->>'state'='PENDING' AND d->'target'="+bind(string(target))+"::jsonb)")
 	}
@@ -161,26 +69,46 @@ func ListDependencyWaits(ctx context.Context, db DB, req jobdb.ListDependencyWai
 		projected = append(projected, "outcome->>'state'=ANY("+bind(pq.Array(states))+"::text[])")
 	}
 	limit := bind(size + 1)
-	query := "WITH candidates AS NOT MATERIALIZED (SELECT w.job_id,w.wait_id,pgjobdb._evaluate_wait(w.outcome,statement_timestamp()) outcome FROM " + from + " WHERE " + strings.Join(where, " AND ") + ") SELECT outcome FROM candidates WHERE " + strings.Join(projected, " AND ") + ` ORDER BY job_id COLLATE "C",wait_id COLLATE "C" LIMIT ` + limit
-	rows, err := db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return out, goalError(err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var raw []byte
-		var w jobdb.DependencyWaitInfo
-		if err = rows.Scan(&raw); err != nil {
+	query := "WITH candidates AS NOT MATERIALIZED (SELECT w.job_id,w.wait_id,pgjobdb._evaluate_wait(w.outcome,statement_timestamp()) outcome FROM " + from + " WHERE " + strings.Join(where, " AND ") + ") SELECT job_id,wait_id,outcome FROM candidates WHERE " + strings.Join(projected, " AND ") + ` ORDER BY job_id COLLATE "C",wait_id COLLATE "C" LIMIT ` + limit
+	for len(out.Waits) <= size {
+		rows, err := db.QueryContext(ctx, query, args...)
+		if err != nil {
+			return out, goalError(err)
+		}
+		type waitRow struct {
+			jobID, waitID string
+			raw           []byte
+		}
+		var batch []waitRow
+		for rows.Next() {
+			var row waitRow
+			if err = rows.Scan(&row.jobID, &row.waitID, &row.raw); err != nil {
+				rows.Close()
+				return out, err
+			}
+			batch = append(batch, row)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
 			return out, err
 		}
-		if err = json.Unmarshal(raw, &w); err != nil {
-			return out, err
+		for _, row := range batch {
+			args[1], args[2] = row.jobID, row.waitID
+			if !readableWaitJob(ctx, req.TenantId, row.jobID) {
+				continue
+			}
+			wait, err := exactWaitProjection(ctx, row.raw)
+			if err != nil {
+				return out, err
+			}
+			out.Waits = append(out.Waits, wait)
+			if len(out.Waits) > size {
+				break
+			}
 		}
-		normalizeDiscoveryWait(&w)
-		out.Waits = append(out.Waits, w)
-	}
-	if err = rows.Err(); err != nil {
-		return out, err
+		if len(batch) < size+1 {
+			break
+		}
 	}
 	if len(out.Waits) > size {
 		out.Waits = out.Waits[:size]
@@ -201,18 +129,66 @@ func BlockingDependencyWait(ctx context.Context, db DB, key jobdb.JobKey) (*jobd
 		return nil, rows.Err()
 	}
 	var raw []byte
-	var w jobdb.DependencyWaitInfo
 	if err = rows.Scan(&raw); err != nil {
 		return nil, err
 	}
-	if err = json.Unmarshal(raw, &w); err != nil {
+	w, err := exactWaitProjection(ctx, raw)
+	if err != nil {
 		return nil, err
 	}
 	if w.State != jobdb.DependencyPending {
 		return nil, nil
 	}
-	normalizeDiscoveryWait(&w)
 	return &w, nil
+}
+
+func readableWaitJob(ctx context.Context, tenant, id string) bool {
+	return id != "" && jobdb.AuthorizeDependencyRead(ctx, jobdb.JobKey{TenantId: tenant, JobId: id}) == nil
+}
+
+func exactWaitProjection(ctx context.Context, raw []byte) (jobdb.DependencyWaitInfo, error) {
+	var stored struct {
+		jobdb.DependencyWaitInfo
+		Dependencies []struct {
+			jobdb.DependencyResolution
+			Target  jobdb.DependencyTarget `json:"target"`
+			Failure *jobdb.GoalFailure     `json:"failure"`
+		} `json:"dependencies"`
+		Failure *jobdb.GoalFailure `json:"failure"`
+	}
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return jobdb.DependencyWaitInfo{}, err
+	}
+	wait := stored.DependencyWaitInfo
+	failedIndex := wait.FailedDependencyIndex
+	wait.FailedDependencyIndex = nil
+	wait.Dependencies = make([]jobdb.DependencyResolution, 0, len(stored.Dependencies))
+	for index, entry := range stored.Dependencies {
+		if entry.Target.GoalID != "" || !readableWaitJob(ctx, wait.JobKey.TenantId, entry.Target.JobID) {
+			continue
+		}
+		if entry.SatisfiedByJobID != "" && !readableWaitJob(ctx, wait.JobKey.TenantId, entry.SatisfiedByJobID) {
+			continue
+		}
+		edge := entry.DependencyResolution
+		edge.Target.JobID = entry.Target.JobID
+		edge.Failure = projectExactFailure(entry.Failure, entry.Target.JobID)
+		if failedIndex != nil && *failedIndex == index && wait.State == jobdb.DependencyFailed && edge.State == jobdb.DependencyFailed {
+			visibleIndex := len(wait.Dependencies)
+			wait.FailedDependencyIndex = &visibleIndex
+			wait.Failure = projectExactFailure(stored.Failure, entry.Target.JobID)
+		}
+		wait.Dependencies = append(wait.Dependencies, edge)
+	}
+	normalizeDiscoveryWait(&wait)
+	return wait, nil
+}
+
+func projectExactFailure(failure *jobdb.GoalFailure, jobID string) *jobdb.DependencyFailure {
+	if failure == nil || failure.Code != "job_dependency_failed" || failure.JobID != jobID || failure.GoalID != "" || len(failure.NonTerminalJobIDs)+len(failure.TerminalJobIDs) != 0 {
+		return nil
+	}
+	return &jobdb.DependencyFailure{Code: failure.Code, JobID: failure.JobID, Message: failure.Message}
 }
 
 func normalizeDiscoveryGoal(g *jobdb.GoalInfo) {
@@ -230,13 +206,5 @@ func normalizeDiscoveryWait(w *jobdb.DependencyWaitInfo) {
 	if w.Deadline != nil {
 		v := w.Deadline.UTC()
 		w.Deadline = &v
-	}
-	if w.Failure != nil {
-		w.Failure.FailedAt = w.Failure.FailedAt.UTC()
-	}
-	for i := range w.Dependencies {
-		if f := w.Dependencies[i].Failure; f != nil {
-			f.FailedAt = f.FailedAt.UTC()
-		}
 	}
 }

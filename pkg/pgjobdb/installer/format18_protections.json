@@ -1,0 +1,31 @@
+{
+  "function/_terminal_goals": "CREATE OR REPLACE FUNCTION pgjobdb._terminal_goals()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\nBEGIN\n PERFORM pgjobdb._cancel_waits(NEW.tenant_id,NEW.job_id);\n PERFORM pgjobdb._settle_target(NEW.tenant_id,'job',NEW.job_id);\n RETURN NEW;\nEND $function$\n",
+  "function/_check_active_goal": "CREATE OR REPLACE FUNCTION pgjobdb._check_active_goal()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\nBEGIN\n IF NOT EXISTS(SELECT 1 FROM pgjobdb.job_facts f WHERE f.tenant_id=NEW.tenant_id AND f.job_id=NEW.job_id AND f.goal_id IS NOT DISTINCT FROM NEW.goal_id AND f.record_kind='EXECUTION') THEN\n  RAISE EXCEPTION 'active goal differs from retained identity' USING ERRCODE='JGM01';\n END IF;\n RETURN NEW;\nEND $function$\n",
+  "function/_immutable_restart_source": "CREATE OR REPLACE FUNCTION pgjobdb._immutable_restart_source()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\nBEGIN\n IF NEW.restart_source_job_id IS DISTINCT FROM OLD.restart_source_job_id THEN\n  RAISE EXCEPTION 'restart source is immutable' USING ERRCODE='JGM01';\n END IF;\n RETURN NEW;\nEND $function$\n",
+  "constraint/job_facts/restart_source_fk": [
+    "FOREIGN KEY (tenant_id, restart_source_job_id) REFERENCES pgjobdb.job_facts(tenant_id, job_id)",
+    true,
+    false,
+    false,
+    true
+  ],
+  "trigger/job_facts/immutable_restart_source": [
+    "CREATE TRIGGER immutable_restart_source BEFORE UPDATE OF restart_source_job_id ON pgjobdb.job_facts FOR EACH ROW EXECUTE FUNCTION pgjobdb._immutable_restart_source()",
+    "O",
+    false
+  ],
+  "constraint/job_facts/restart_source_distinct": [
+    "CHECK ((restart_source_job_id <> job_id))",
+    true,
+    false,
+    false,
+    false
+  ],
+  "constraint/dependency_targets/exact_dependency_target": [
+    "CHECK ((target_kind = 'job'::text))",
+    true,
+    false,
+    false,
+    false
+  ]
+}

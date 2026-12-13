@@ -26,10 +26,6 @@ func (r *nativeMutationProbe) SubmitRestartJob(ctx context.Context, q jobdb.Subm
 	r.mutations.Add(1)
 	return r.Runtime.SubmitRestartJob(ctx, q)
 }
-func (r *nativeMutationProbe) FailGoal(ctx context.Context, q jobdb.FailGoalRequest) (jobdb.GoalInfo, error) {
-	r.mutations.Add(1)
-	return r.Runtime.FailGoal(ctx, q)
-}
 func (r *nativeMutationProbe) CancelJob(ctx context.Context, q jobdb.CancelJobRequest) error {
 	r.mutations.Add(1)
 	return r.Runtime.CancelJob(ctx, q)

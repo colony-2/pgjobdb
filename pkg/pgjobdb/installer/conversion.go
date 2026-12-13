@@ -18,7 +18,8 @@ import (
 const (
 	crashBudgetFormat = 14
 	cellArchiveFormat = 15
-	FormatVersion     = 17
+	retainedFormat    = 17
+	FormatVersion     = 18
 )
 
 // Frozen original format-13 program, also used by authentic migration fixtures.
@@ -109,15 +110,15 @@ func (i Installer) Migrate(ctx context.Context) error {
 }
 
 func (i Installer) MigrateWithReport(ctx context.Context, destination io.Writer) (CommitConfirmation, error) {
-	return i.apply(ctx, destination, true)
+	return CommitConfirmation{}, fmt.Errorf("pgjobdb: offline retirement requires verified exclusion of PostgreSQL and shared-store writers")
 }
 
 func (i Installer) ApplyWithReport(ctx context.Context, destination io.Writer) (CommitConfirmation, error) {
-	return i.apply(ctx, destination, false)
+	return i.applyFormat18(ctx, destination)
 }
 
-func (i Installer) apply(ctx context.Context, destination io.Writer, migrate bool) (CommitConfirmation, error) {
-	tx, err := i.begin(ctx, false)
+func applyRetainedFormat(ctx context.Context, session *sql.Conn, destination io.Writer, expectedFormat int, beforeCommit func(*sql.Tx, CommitConfirmation) error) (CommitConfirmation, error) {
+	tx, err := session.BeginTx(ctx, nil)
 	if err != nil {
 		return CommitConfirmation{}, err
 	}
@@ -127,17 +128,15 @@ func (i Installer) apply(ctx context.Context, destination io.Writer, migrate boo
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('pgjobdb.installation',0))`); err != nil {
 		return CommitConfirmation{}, err
 	}
-	if migrate {
-		if err = fenceInstallation(ctx, tx); err != nil {
-			return CommitConfirmation{}, err
-		}
+	if err = fenceInstallation(ctx, tx); err != nil {
+		return CommitConfirmation{}, err
 	}
 	version, err := inspectInstallation(ctx, tx)
 	if err != nil {
 		return CommitConfirmation{}, err
 	}
-	if version > 0 && version < FormatVersion && !migrate {
-		return CommitConfirmation{}, fmt.Errorf("pgjobdb: format %d requires explicit offline migration to format %d", version, FormatVersion)
+	if version != expectedFormat || version < 9 || version >= retainedFormat {
+		return CommitConfirmation{}, fmt.Errorf("pgjobdb: unexpected retained migration source %d (expected %d)", version, expectedFormat)
 	}
 	if version > 0 {
 		if err = validateInput(ctx, tx, version); err != nil {
@@ -172,11 +171,7 @@ func (i Installer) apply(ctx context.Context, destination io.Writer, migrate boo
 			return CommitConfirmation{}, err
 		}
 	}
-	if version == 0 {
-		if err = executeProgram(ctx, tx, pgsql.TransactionSQL); err != nil {
-			return CommitConfirmation{}, fmt.Errorf("pgjobdb: fresh installation: %w", err)
-		}
-	} else if version < FormatVersion {
+	if version < retainedFormat {
 		if version < crashBudgetFormat {
 			if err = upgradeCrashBudget(ctx, tx, projectsInstalled, report.OriginalCrashDefault); err != nil {
 				return CommitConfirmation{}, err
@@ -219,7 +214,7 @@ func (i Installer) apply(ctx context.Context, destination io.Writer, migrate boo
 		if _, err = tx.ExecContext(ctx, pgsql.CellConfigurationSQL); err != nil {
 			return CommitConfirmation{}, fmt.Errorf("pgjobdb: create cell configuration storage: %w", err)
 		}
-		if err = setFormat(ctx, tx, FormatVersion); err != nil {
+		if err = setFormat(ctx, tx, retainedFormat); err != nil {
 			return CommitConfirmation{}, err
 		}
 		if projectsInstalled {
@@ -228,10 +223,10 @@ func (i Installer) apply(ctx context.Context, destination io.Writer, migrate boo
 			}
 		}
 	}
-	if current, err := inspectInstallation(ctx, tx); err != nil || current != FormatVersion {
+	if current, err := inspectInstallation(ctx, tx); err != nil || current != retainedFormat {
 		return CommitConfirmation{}, fmt.Errorf("pgjobdb: invalid staged format %d: %v", current, err)
 	}
-	if err = validateInput(ctx, tx, FormatVersion); err != nil {
+	if err = validateInput(ctx, tx, retainedFormat); err != nil {
 		return CommitConfirmation{}, fmt.Errorf("pgjobdb: validate staged contract: %w", err)
 	}
 	if _, err = inspectProjects(ctx, tx); err != nil {
@@ -258,7 +253,7 @@ func (i Installer) apply(ctx context.Context, destination io.Writer, migrate boo
 		}
 	}
 	digest := sha256.Sum256(encoded)
-	confirmation := CommitConfirmation{SourceFormat: version, TargetFormat: FormatVersion, ReportSHA256: hex.EncodeToString(digest[:]), MigrationFailureIDs: []string{}}
+	confirmation := CommitConfirmation{SourceFormat: version, TargetFormat: retainedFormat, ReportSHA256: hex.EncodeToString(digest[:]), MigrationFailureIDs: []string{}}
 	for _, raw := range report.MigrationFailures {
 		var identity struct {
 			JobID string `json:"jobId"`
@@ -267,6 +262,9 @@ func (i Installer) apply(ctx context.Context, destination io.Writer, migrate boo
 			return CommitConfirmation{}, err
 		}
 		confirmation.MigrationFailureIDs = append(confirmation.MigrationFailureIDs, identity.JobID)
+	}
+	if err = beforeCommit(tx, confirmation); err != nil {
+		return confirmation, err
 	}
 	if err = tx.Commit(); err != nil {
 		return confirmation, fmt.Errorf("pgjobdb: conversion commit not confirmed; reconcile staged report before retry: %w", err)
@@ -339,9 +337,13 @@ func validateInput(ctx context.Context, tx *sql.Tx, version int) error {
 		return err
 	}
 	// PostgreSQL validates referenced columns on preparation, including empty inputs.
+	nullGoal := " OR f.goal_id IS NULL"
+	if version == FormatVersion {
+		nullGoal = ""
+	}
 	checks := []string{
-		`SELECT NOT EXISTS(SELECT 1 FROM pgjobdb.job_facts f LEFT JOIN pgjobdb.cells c USING(tenant_id,cell_id) WHERE c.cell_id IS NULL OR f.goal_id IS NULL OR f.goal_id='')`,
-		`SELECT NOT EXISTS(SELECT 1 FROM pgjobdb.job_facts f LEFT JOIN pgjobdb.jobs j USING(tenant_id,job_id) LEFT JOIN pgjobdb.jobs_archive a USING(tenant_id,job_id) LEFT JOIN pgjobdb.job_client_state s USING(tenant_id,job_id) WHERE (j.job_id IS NULL)=(a.job_id IS NULL) OR COALESCE(j.goal_id,a.goal_id)<>f.goal_id OR s.job_id IS NULL)`,
+		`SELECT NOT EXISTS(SELECT 1 FROM pgjobdb.job_facts f LEFT JOIN pgjobdb.cells c USING(tenant_id,cell_id) WHERE c.cell_id IS NULL OR f.goal_id=''` + nullGoal + `)`,
+		`SELECT NOT EXISTS(SELECT 1 FROM pgjobdb.job_facts f LEFT JOIN pgjobdb.jobs j USING(tenant_id,job_id) LEFT JOIN pgjobdb.jobs_archive a USING(tenant_id,job_id) LEFT JOIN pgjobdb.job_client_state s USING(tenant_id,job_id) WHERE (j.job_id IS NULL)=(a.job_id IS NULL) OR COALESCE(j.goal_id,a.goal_id) IS DISTINCT FROM f.goal_id OR s.job_id IS NULL)`,
 		`SELECT NOT EXISTS(SELECT 1 FROM pgjobdb.job_preparations p LEFT JOIN pgjobdb.cells c USING(tenant_id,cell_id) WHERE c.cell_id IS NULL)`,
 		`SELECT NOT EXISTS(SELECT 1 FROM pgjobdb.jobs j LEFT JOIN pgjobdb.job_facts f USING(tenant_id,job_id) WHERE f.job_id IS NULL)`,
 		`SELECT NOT EXISTS(SELECT 1 FROM pgjobdb.jobs_archive a LEFT JOIN pgjobdb.job_facts f USING(tenant_id,job_id) WHERE f.job_id IS NULL)`,
@@ -355,7 +357,7 @@ func validateInput(ctx context.Context, tx *sql.Tx, version int) error {
 			`SELECT NOT EXISTS(SELECT 1 FROM pgjobdb.goals g WHERE g.state='FAILED' AND (g.closed_at IS NULL OR g.failure IS NULL OR g.failure->>'code' IS DISTINCT FROM 'goal_failed' OR g.failure->>'goalId' IS DISTINCT FROM g.goal_id OR COALESCE(btrim(g.failure->>'message'),'')='' OR octet_length(g.failure->>'message')>16384 OR (g.failure->>'failedAt')::timestamptz IS DISTINCT FROM g.closed_at OR jsonb_typeof(g.failure->'terminalJobIds') IS DISTINCT FROM 'array' OR jsonb_typeof(g.failure->'nonTerminalJobIds') IS DISTINCT FROM 'array'))`,
 			`SELECT NOT EXISTS(SELECT 1 FROM pgjobdb.goal_candidates l LEFT JOIN pgjobdb.goals g USING(tenant_id,goal_id) LEFT JOIN pgjobdb.job_facts f USING(tenant_id,job_id) WHERE g.goal_id IS NULL OR f.job_id IS NULL)`)
 	} else {
-		checks = append(checks, `SELECT NOT EXISTS(SELECT 1 FROM pgjobdb.job_facts f WHERE NOT EXISTS(SELECT 1 FROM pgjobdb.job_facts o WHERE o.tenant_id=f.tenant_id AND o.goal_id=f.goal_id AND o.goal_origin))`)
+		checks = append(checks, `SELECT NOT EXISTS(SELECT 1 FROM pgjobdb.job_facts f WHERE f.goal_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM pgjobdb.job_facts o WHERE o.tenant_id=f.tenant_id AND o.goal_id=f.goal_id AND o.goal_origin))`)
 	}
 	for _, query := range checks {
 		var valid bool
@@ -420,7 +422,11 @@ func validateInput(ctx context.Context, tx *sql.Tx, version int) error {
 		}
 	}
 
-	for _, name := range []string{"_goal_lock", "prepare_job", "goal_info", "fail_goal", "_goal_members", "_register_wait", "_evaluate_wait", "_settle_target", "_check_goal_cycle", "submit_native_job", "get_native_job", "list_native_jobs", "complete_native_job", "complete_native_unheld_job", "_archive_goal_identity", "_terminal_goals"} {
+	names := []string{"_goal_lock", "prepare_job", "_register_wait", "_evaluate_wait", "_settle_target", "_check_goal_cycle", "submit_native_job", "get_native_job", "list_native_jobs", "complete_native_job", "complete_native_unheld_job", "_archive_goal_identity", "_terminal_goals"}
+	if version < FormatVersion {
+		names = append(names, "goal_info", "fail_goal", "_goal_members")
+	}
+	for _, name := range names {
 		var found bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='pgjobdb' AND p.proname=$1 AND p.prosrc<>'')`, name).Scan(&found); err != nil {
 			return err
@@ -478,7 +484,7 @@ func reportRows(ctx context.Context, tx *sql.Tx, query string) ([]json.RawMessag
 	return out, rows.Err()
 }
 func captureReport(ctx context.Context, tx *sql.Tx, version int) (ConversionReport, error) {
-	r := ConversionReport{ReportVersion: 2, PhasePath: []int{}, CrashExecutions: []json.RawMessage{}, CreditFormula: "max(T-C,0)", NoOp: version == FormatVersion, LegacyInputsAvailable: version > 0 && version < 13, SourceFormat: version, TargetFormat: FormatVersion, Tenants: []json.RawMessage{}, RemovedLinks: []json.RawMessage{}, AffectedWaits: []json.RawMessage{}, AffectedPreparations: []json.RawMessage{}, CrossPrimaryProducers: []json.RawMessage{}, MetadataDerivations: []json.RawMessage{}, LiveOverlaps: []json.RawMessage{}, MigrationFailures: []json.RawMessage{}}
+	r := ConversionReport{ReportVersion: 2, PhasePath: []int{}, CrashExecutions: []json.RawMessage{}, CreditFormula: "max(T-C,0)", NoOp: version == retainedFormat, LegacyInputsAvailable: version > 0 && version < 13, SourceFormat: version, TargetFormat: retainedFormat, Tenants: []json.RawMessage{}, RemovedLinks: []json.RawMessage{}, AffectedWaits: []json.RawMessage{}, AffectedPreparations: []json.RawMessage{}, CrossPrimaryProducers: []json.RawMessage{}, MetadataDerivations: []json.RawMessage{}, LiveOverlaps: []json.RawMessage{}, MigrationFailures: []json.RawMessage{}}
 	r.PhasePath = append(r.PhasePath, version)
 	if version > 0 && version < 13 {
 		r.PhasePath = append(r.PhasePath, 13)
@@ -492,8 +498,8 @@ func captureReport(ctx context.Context, tx *sql.Tx, version int) (ConversionRepo
 	if version > 0 && version < leaseActivityFormat {
 		r.PhasePath = append(r.PhasePath, leaseActivityFormat)
 	}
-	if version != FormatVersion {
-		r.PhasePath = append(r.PhasePath, FormatVersion)
+	if version != retainedFormat {
+		r.PhasePath = append(r.PhasePath, retainedFormat)
 	}
 	r.OriginalCrashDefault = 5
 	if version > 0 {

@@ -306,7 +306,7 @@ func TestLeaseEventsInternalClaimsAndRaces(t *testing.T) {
 	})
 }
 
-func TestLeaseEventsAttributionAndGoalIsolation(t *testing.T) {
+func TestLeaseEventsAttributionAndExactJobIsolation(t *testing.T) {
 	runDatabaseTest(t, func(ctx context.Context, db *sql.DB) {
 		eventJob(t, ctx, db, "same")
 		lease, err := eventClaim(ctx, db, "same")
@@ -328,28 +328,12 @@ func TestLeaseEventsAttributionAndGoalIsolation(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, page.Events, 2)
 		}
-		// Same tenant-local job identity in a different tenant with an additional goal.
-		_, err = submitCellJob(ctx, db, pgjobdb.SubmitJobRequest{Cell: "test", CellRepo: "example.test/test", TenantID: "TqtggXyN1eGriOdDqH0R8ApQbbb", JobID: "same", WorkerID: "submitter", JobType: "collect"})
+		page, err := pgjobdb.ListLeaseEvents(ctx, db, jobdb.ListLeaseEventsRequest{TenantID: "c2", JobIDs: []string{"same"}})
 		require.NoError(t, err)
-		_, err = submitCellJob(ctx, db, pgjobdb.SubmitJobRequest{Cell: "test", CellRepo: "example.test/test", TenantID: "TqtggXyN1eGriOdDqH0R8ApQbbb", JobID: "goal-owner", WorkerID: "submitter", JobType: "collect"})
-		require.NoError(t, err)
-		var otherGoal string
-		require.NoError(t, db.QueryRowContext(ctx, `SELECT goal_id FROM pgjobdb.job_facts WHERE tenant_id='TqtggXyN1eGriOdDqH0R8ApQbbb' AND job_id='goal-owner'`).Scan(&otherGoal))
-		page, err := pgjobdb.ListLeaseEvents(ctx, db, jobdb.ListLeaseEventsRequest{TenantID: "c2", GoalIDs: []string{otherGoal}})
-		require.NoError(t, err)
+		require.Equal(t, events, page.Events)
+		page, err = pgjobdb.ListLeaseEvents(ctx, db, jobdb.ListLeaseEventsRequest{TenantID: "c2", GoalIDs: []string{"retired"}})
+		require.ErrorIs(t, err, jobdb.ErrJobGoalSemanticsUnsupported)
 		require.Empty(t, page.Events)
-		// Duplicate memberships are deduplicated before the event join. New current
-		// memberships find both historical snapshots without rewriting primary goal.
-		_, err = submitCellJob(ctx, db, pgjobdb.SubmitJobRequest{Cell: "renamed", CellRepo: repo, TenantID: "c2", JobID: "goal-owner", WorkerID: "submitter", JobType: "collect"})
-		require.NoError(t, err)
-		var extra string
-		require.NoError(t, db.QueryRowContext(ctx, `SELECT goal_id FROM pgjobdb.job_facts WHERE tenant_id='c2' AND job_id='goal-owner'`).Scan(&extra))
-		page, err = pgjobdb.ListLeaseEvents(ctx, db, jobdb.ListLeaseEventsRequest{TenantID: "c2", GoalIDs: []string{extra, original.GoalID}})
-		require.NoError(t, err)
-		require.Len(t, page.Events, 2)
-		for _, event := range page.Events {
-			require.Equal(t, original.GoalID, event.GoalID)
-		}
 	})
 }
 
@@ -464,8 +448,6 @@ func TestLeaseEventsVisibilityAndNoOps(t *testing.T) {
 		require.Equal(t, history, eventList(t, ctx, db))
 
 		// Retiring the cell does not remove its retained identity from event scope.
-		_, err = pgjobdb.FailGoal(ctx, db, jobdb.FailGoalRequest{GoalKey: jobdb.GoalKey{TenantId: "c2", GoalID: history[0].GoalID}, Message: "fixture finished"})
-		require.NoError(t, err)
 		cell, err := pgjobdb.GetCell(ctx, db, jobdb.CellKey{TenantID: "c2", CellID: history[0].CellID})
 		require.NoError(t, err)
 		_, err = pgjobdb.RetireCell(ctx, db, jobdb.RetireCellRequest{CellKey: jobdb.CellKey{TenantID: "c2", CellID: cell.ID}, IfMatch: fmt.Sprintf("%q", cell.Revision)})

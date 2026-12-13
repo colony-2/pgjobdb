@@ -34,10 +34,10 @@ func (d *listQueryRecorder) QueryRowContext(ctx context.Context, q string, args 
 }
 
 // The guards are installed only after fixture construction. Listing must never
-// evaluate explanations, even when every selected job has a pending goal wait.
+// evaluate explanations, even when every selected job has a pending exact wait.
 func forbidListDiagnostics(t *testing.T, db *sql.DB) {
 	t.Helper()
-	for _, signature := range []string{"pgjobdb._evaluate_wait(jsonb,timestamp with time zone)", "pgjobdb._goal_members(text,text)", "pgjobdb.dependency_wait_info(text,text,text)"} {
+	for _, signature := range []string{"pgjobdb._evaluate_wait(jsonb,timestamp with time zone)", "pgjobdb.dependency_wait_info(text,text,text)"} {
 		var original string
 		require.NoError(t, db.QueryRow(`SELECT pg_get_functiondef($1::regprocedure)`, signature).Scan(&original))
 		prefix, _, ok := strings.Cut(original, "AS $function$")
@@ -51,13 +51,13 @@ func forbidListDiagnostics(t *testing.T, db *sql.DB) {
 
 func TestCompactListStoragePagesAndPlans(t *testing.T) {
 	runDatabaseTest(t, func(ctx context.Context, db *sql.DB) {
-		producer := nativeGoalJob(t, ctx, db, "producer")
-		secondary := nativeGoalJob(t, ctx, db, "secondary")
+		producer := nativeExactJob(t, ctx, db, "producer")
+		secondary := nativeExactJob(t, ctx, db, "secondary")
 		// More than a page, with unrestricted metadata and large stored payloads.
 		metadata := json.RawMessage(`{"team":"blue","nested":{"large":"` + strings.Repeat("m", 4096) + `"}}`)
 		for i := 0; i < 240; i++ {
 			id := pgjobdb.JobID(fmt.Sprintf("consumer-%03d", i))
-			_, err := submitCellJob(ctx, db, pgjobdb.SubmitJobRequest{Cell: "test", CellRepo: "example.test/test", TenantID: "c2", JobID: id, WorkerID: "test", JobType: "consumer", AppMetadata: metadata, Dependencies: []jobdb.Dependency{{Target: jobdb.DependencyTarget{GoalID: producer.GoalID}, Condition: jobdb.JobPrereqSuccess}}, ClientPayloadUpdate: &pgjobdb.ClientPayloadUpdate{Mode: "reset", Value: json.RawMessage(`{"large":"` + strings.Repeat("p", 32768) + `"}`)}})
+			_, err := submitCellJob(ctx, db, pgjobdb.SubmitJobRequest{Cell: "test", CellRepo: "example.test/test", TenantID: "c2", JobID: id, WorkerID: "test", JobType: "consumer", AppMetadata: metadata, Dependencies: nativeExactWait("submission", producer.JobID).Dependencies, ClientPayloadUpdate: &pgjobdb.ClientPayloadUpdate{Mode: "reset", Value: json.RawMessage(`{"large":"` + strings.Repeat("p", 32768) + `"}`)}})
 			require.NoError(t, err)
 
 		}
@@ -105,11 +105,11 @@ func TestCompactListStoragePagesAndPlans(t *testing.T) {
 			})
 		}
 		d := &listQueryRecorder{DB: db}
-		page, err := pgjobdb.ListJobSummaries(ctx, d, pgjobdb.ListJobsOptions{TenantIDs: []pgjobdb.TenantID{"c2"}, GoalIDs: []string{secondary.GoalID}, JobTypes: []pgjobdb.JobType{"consumer"}, MetadataPredicates: []pgjobdb.MetadataPredicate{{Path: []string{"team"}, Values: []json.RawMessage{json.RawMessage(`"blue"`)}}}, PageSize: 100})
+		page, err := pgjobdb.ListJobSummaries(ctx, d, pgjobdb.ListJobsOptions{TenantIDs: []pgjobdb.TenantID{"c2"}, JobKeys: []pgjobdb.JobKey{{TenantID: "c2", JobID: secondary.JobID}}, JobTypes: []pgjobdb.JobType{"consumer"}, MetadataPredicates: []pgjobdb.MetadataPredicate{{Path: []string{"team"}, Values: []json.RawMessage{json.RawMessage(`"blue"`)}}}, PageSize: 100})
 		require.NoError(t, err)
 		require.Empty(t, page.Jobs)
 		require.Equal(t, 2, d.queries)
-		recordCompactListPlan(t, db, d, "unrelated-primary-goal-metadata")
+		recordCompactListPlan(t, db, d, "unrelated-job-key-metadata")
 	})
 }
 
@@ -150,11 +150,11 @@ func recordCompactListPlan(t *testing.T, db *sql.DB, d *listQueryRecorder, name 
 
 func TestCompactListWaitObservationAndRoutes(t *testing.T) {
 	runDatabaseTest(t, func(ctx context.Context, db *sql.DB) {
-		producer := nativeGoalJob(t, ctx, db, "producer")
-		nativeGoalJob(t, ctx, db, "consumer")
+		producer := nativeExactJob(t, ctx, db, "producer")
+		nativeExactJob(t, ctx, db, "consumer")
 		lease := nativeGoalLease(t, ctx, db, "consumer")
 		deadline := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
-		wait := nativeGoalWait("wait", producer.GoalID)
+		wait := nativeExactWait("wait", producer.JobID)
 		wait.Deadline = &deadline
 		require.NoError(t, lease.Reschedule(ctx, db, pgjobdb.RescheduleRequest{RouteJobType: "work", WorkKind: pgjobdb.WorkKindJob, DependencyWait: wait}))
 		for _, at := range []time.Time{deadline.Add(-time.Microsecond), deadline, deadline.Add(time.Microsecond)} {
@@ -179,7 +179,7 @@ func TestCompactListWaitObservationAndRoutes(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, page.Jobs[0].BlockingWaitSummary)
 		require.Equal(t, pgjobdb.JobStatusReady, page.Jobs[0].Status)
-		nativeGoalJob(t, ctx, db, "task")
+		nativeExactJob(t, ctx, db, "task")
 		l := nativeGoalLease(t, ctx, db, "task")
 		require.NoError(t, l.Reschedule(ctx, db, pgjobdb.RescheduleRequest{RouteJobType: "work", WorkKind: pgjobdb.WorkKindTask, Task: &pgjobdb.TaskWork{TaskType: "input", ResumeJobType: "work", InputOrdinal: 1, OutputOrdinal: 2, InputHash: "hash"}, Alternate: &pgjobdb.AlternateRoute{JobType: "alternate", After: time.Hour}}))
 		detail, err := pgjobdb.GetJob(ctx, db, "c2", "task")

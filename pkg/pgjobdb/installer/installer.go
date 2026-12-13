@@ -45,7 +45,7 @@ func (i Installer) Verify(ctx context.Context) error {
 	for table, columns := range map[string][]string{
 		"dependency_waits": {"deadline_exact"},
 		"job_preparations": {"selected_goal_id", "receipt"},
-		"job_facts":        {"append_key", "append_gen", "hidden_at", "goal_id", "cell_id", "cell_repo", "cell_name", "goal_origin", "goal_created_at", "goal_closed_at", "goal_success_job_id", "historical_goal_success", "record_kind", "terminal_failure"},
+		"job_facts":        {"append_key", "append_gen", "hidden_at", "goal_id", "cell_id", "cell_repo", "cell_name", "goal_origin", "goal_created_at", "goal_closed_at", "goal_success_job_id", "historical_goal_success", "record_kind", "terminal_failure", "restart_source_job_id"},
 		"job_client_state": {"client_payload", "revision", "initial_payload_digest"},
 		"jobs":             {"goal_id", "dependency_wait_id", "route_job_type", "work_kind", "lease_worker_id", "lease_route_job_type", "lease_work_kind", "lease_task_type", "alternate_at", "wait_until_is_deadline"},
 		"jobs_archive":     {"final_route_job_type", "final_work_kind", "final_alternate_at"},
@@ -57,7 +57,7 @@ func (i Installer) Verify(ctx context.Context) error {
 		}
 	}
 	for _, fn := range []string{
-		"prepare_job", "goal_info", "fail_goal", "dependency_wait_info",
+		"prepare_job", "dependency_wait_info",
 		"submit_native_job", "get_native_work", "delete_native_jobs",
 		"job_status_at", "effective_native_route",
 		"complete_native_job", "complete_native_unheld_job",

@@ -41,7 +41,6 @@ func TestPostgresLiveDeterminismMismatchPreservesJob(t *testing.T) {
 			require.NoError(t, err)
 			handle, err := engine.SubmitJob(ctx, jobdb.SubmitJob{Cell: "test", CellRepo: "example.test/test", TenantId: "c2", JobType: worker(1).Name(), Data: jobdb.NewTaskDataOrPanic("input")})
 			require.NoError(t, err)
-			require.NotEmpty(t, handle.GoalID)
 			key := handle.JobKey
 			require.Equal(t, wf.JobRunSuspended, runScoped(t, rt, key, worker(1), task).Status)
 			waiting, err := engine.GetWaitingTask(ctx, key)
@@ -50,7 +49,7 @@ func TestPostgresLiveDeterminismMismatchPreservesJob(t *testing.T) {
 			before, err := rt.ListChapters(ctx, jobdb.ListChaptersRequest{JobKey: key})
 			require.NoError(t, err)
 
-			assertMismatch := func(key jobdb.JobKey, goalID string, before []jobdb.Chapter) {
+			assertMismatch := func(key jobdb.JobKey, before []jobdb.Chapter) {
 				t.Helper()
 				lease, err := rt.GetJobLease(ctx, jobdb.GetJobLeaseRequest{JobKey: key, WorkerID: "scopes", Routes: []jobdb.Route{{JobType: worker(2).Name()}}, LeaseDuration: time.Minute})
 				require.NoError(t, err)
@@ -68,7 +67,6 @@ func TestPostgresLiveDeterminismMismatchPreservesJob(t *testing.T) {
 				info, err := rt.GetJob(ctx, key)
 				require.NoError(t, err)
 				require.NotEqual(t, jobdb.JobStatusCompleted, info.Status)
-				require.Equal(t, goalID, info.GoalID)
 				after, err := rt.ListChapters(ctx, jobdb.ListChaptersRequest{JobKey: key})
 				require.NoError(t, err)
 				require.Equal(t, before, after, "infrastructure failure must not append an application outcome")
@@ -77,7 +75,7 @@ func TestPostgresLiveDeterminismMismatchPreservesJob(t *testing.T) {
 				require.NotNil(t, lease)
 				require.NoError(t, lease.Reschedule(ctx, jobdb.RescheduleExecutionRequest{NextRoute: jobdb.Route{JobType: worker(1).Name()}}))
 			}
-			assertMismatch(key, handle.GoalID, before)
+			assertMismatch(key, before)
 			require.Equal(t, wf.JobRunCompleted, runScoped(t, rt, key, worker(1), task).Status)
 			require.Equal(t, 1, taskRuns, "valid recovery must replay the retained prefix")
 
@@ -94,11 +92,9 @@ func TestPostgresLiveDeterminismMismatchPreservesJob(t *testing.T) {
 			require.Len(t, taskIDs, 2)
 			restart, err := engine.SubmitRestartJob(ctx, jobdb.SubmitRestartJobRequest{Job: jobdb.SubmitRestartJob{Cell: "test", PriorJobKey: key, ExecutionRestart: &jobdb.ExecutionRestart{ScopeID: taskIDs[1]}}})
 			require.NoError(t, err)
-			require.NotEmpty(t, restart.GoalID)
-			require.NotEqual(t, handle.GoalID, restart.GoalID)
 			before, err = rt.ListChapters(ctx, jobdb.ListChaptersRequest{JobKey: restart.JobKey})
 			require.NoError(t, err)
-			assertMismatch(restart.JobKey, restart.GoalID, before)
+			assertMismatch(restart.JobKey, before)
 			require.Equal(t, wf.JobRunSuspended, runScoped(t, rt, restart.JobKey, worker(1), task).Status)
 			require.Equal(t, 1, taskRuns)
 		})

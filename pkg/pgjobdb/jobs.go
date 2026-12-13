@@ -68,7 +68,14 @@ func submitJob(ctx context.Context, db DB, req SubmitJobRequest) (*SubmitJobResu
 	if err != nil {
 		return nil, err
 	}
-	cell, err := json.Marshal(req.Target)
+	cellPayload := struct {
+		jobdb.ResolvedCell
+		RestartSourceJobID string `json:"restartSourceJobId,omitempty"`
+	}{ResolvedCell: req.Target}
+	if req.RestartSource != nil {
+		cellPayload.RestartSourceJobID = req.RestartSource.JobId
+	}
+	cell, err := json.Marshal(cellPayload)
 	if err != nil {
 		return nil, err
 	}

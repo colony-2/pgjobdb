@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/colony-2/jobdb/pkg/jobdb/celltest"
-	"github.com/colony-2/jobdb/pkg/jobdb/runtimetest"
 
 	"github.com/colony-2/jobdb/pkg/jobdb"
 	"github.com/colony-2/pgjobdb/pkg/pgjobdb"
@@ -64,9 +63,8 @@ func TestCompactListRuntimeQueryCounts(t *testing.T) {
 	backend, err := pgruntime.NewSQLDB(ctx, db, pgruntime.Config{BlobStoreURI: "blobfs://" + t.TempDir()})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, backend.Close(ctx)) })
-	producer := nativeGoalJob(t, ctx, db, "producer")
-	secondary := nativeGoalJob(t, ctx, db, "secondary")
-	retireNativeMember(t, ctx, db, "secondary")
+	producer := nativeExactJob(t, ctx, db, "producer")
+	secondary := nativeExactJob(t, ctx, db, "secondary")
 	metadata := json.RawMessage(`{"large":"` + strings.Repeat("m", 4096) + `"}`)
 	// Deliberately no chapter/artifact records: listing must work without reading
 	// either store. Include both pending waits and archived outcomes on each page.
@@ -74,12 +72,10 @@ func TestCompactListRuntimeQueryCounts(t *testing.T) {
 		id := pgjobdb.JobID(fmt.Sprintf("consumer-%03d", i))
 		req := jobdb.SubmitJobRequest{Job: jobdb.SubmitJob{Cell: "test", CellRepo: "example.test/test", TenantId: "c2", JobID: string(id), JobType: "consumer", Metadata: metadata, Data: jobdb.NewTaskDataOrPanic(nil), ClientPayloadUpdate: &jobdb.ClientPayloadUpdate{Mode: "reset", Value: json.RawMessage(`{"secretDetail":true}`)}}}
 		if i%3 != 0 {
-			req.Job.Dependencies = []jobdb.Dependency{{Target: jobdb.DependencyTarget{GoalID: producer.GoalID}, Condition: jobdb.JobPrereqSuccess}}
+			req.Job.Dependencies = []jobdb.Dependency{{Target: jobdb.DependencyTarget{JobID: string(producer.JobID)}, Condition: jobdb.JobPrereqSuccess}}
 		}
-		if i%60 == 0 {
-			req.Job.GoalID = secondary.GoalID
-		}
-		_, err := backend.SubmitJob(runtimetest.PrimaryGoalContext(ctx), req)
+
+		_, err := backend.SubmitJob(ctx, req)
 		require.NoError(t, err)
 		if i%3 == 0 {
 			require.NoError(t, pgjobdb.CompleteUnheldJob(ctx, db, "c2", id, "test", pgjobdb.Completion{Status: pgjobdb.CompletionFailedApp, Detail: "full completion detail"}))
@@ -106,7 +102,6 @@ func TestCompactListRuntimeQueryCounts(t *testing.T) {
 							total++
 							require.JSONEq(t, string(metadata), string(row.Metadata))
 							require.Nil(t, row.BlockingWait)
-							require.Empty(t, row.OtherGoalIDs)
 							require.Empty(t, row.WaitFor)
 							require.Equal(t, json.RawMessage(`{"secretDetail":true}`), row.ClientPayload)
 							require.EqualValues(t, 1, row.ExecutionState.RunPolicy.Retry.MaximumAttempts)
@@ -132,9 +127,9 @@ func TestCompactListRuntimeQueryCounts(t *testing.T) {
 				})
 			}
 			counted.queries.Store(0)
-			page, err := rt.ListJobs(ctx, jobdb.ListJobsRequest{TenantIds: []string{"c2"}, GoalIDs: []string{secondary.GoalID}, JobTypes: []string{"consumer"}})
+			page, err := rt.ListJobs(ctx, jobdb.ListJobsRequest{TenantIds: []string{"c2"}, JobKeys: []jobdb.JobKey{{TenantId: "c2", JobId: string(secondary.JobID)}}})
 			require.NoError(t, err)
-			require.Len(t, page.Jobs, 4)
+			require.Len(t, page.Jobs, 1)
 			require.EqualValues(t, 2, counted.queries.Load())
 		})
 	}

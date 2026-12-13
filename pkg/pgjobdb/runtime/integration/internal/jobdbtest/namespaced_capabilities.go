@@ -184,8 +184,6 @@ type backendPorts interface {
 	jobdb.ConfigurationAdmin
 	jobdb.JobSchemaRegistry
 	jobdb.JobDeletionRuntime
-	jobdb.PrimaryGoalSelectionCapability
-	jobdb.JobGoalCapability
 	LeaseTransport
 	ConfigurationLimits() jobdb.ConfigurationLimits
 	SecretResolutionLimits() jobdb.SecretLimits
@@ -200,18 +198,14 @@ type namespacedBackend struct {
 	schemaAdapter
 	deletionAdapter
 	transportAdapter
-	capability jobdb.PrimaryGoalSelectionCapability
-	limits     backendPorts
+	limits backendPorts
 }
 
 // NewNamespacedBackend is the concrete PostgreSQL server composition. It requires
 // all ports it exposes; development administration and delegation are absent.
 func NewNamespacedBackend(rt backendPorts, prefix string) jobdb.ConsumerRuntime {
 	ns := &tenantNamespacedRuntime{runtime: rt, prefix: prefix}
-	return &namespacedBackend{ns, configurationAdapter{ns, rt}, schemaAdapter{ns, rt}, deletionAdapter{ns, rt}, transportAdapter{ns, rt}, rt, rt}
-}
-func (r *namespacedBackend) SupportsPrimaryGoalSelection() bool {
-	return r.capability.SupportsPrimaryGoalSelection()
+	return &namespacedBackend{ns, configurationAdapter{ns, rt}, schemaAdapter{ns, rt}, deletionAdapter{ns, rt}, transportAdapter{ns, rt}, rt}
 }
 func (r *namespacedBackend) ConfigurationLimits() jobdb.ConfigurationLimits {
 	return r.limits.ConfigurationLimits()
@@ -306,8 +300,6 @@ type storagePorts interface {
 	jobdb.ConfigurationAdmin
 	jobdb.JobSchemaRegistry
 	jobdb.JobDeletionRuntime
-	jobdb.PrimaryGoalSelectionCapability
-	jobdb.JobGoalCapability
 	ConfigurationLimits() jobdb.ConfigurationLimits
 	SecretResolutionLimits() jobdb.SecretLimits
 }
@@ -316,13 +308,9 @@ type namespacedStorage struct {
 	configurationAdapter
 	schemaAdapter
 	deletionAdapter
-	capability jobdb.PrimaryGoalSelectionCapability
-	limits     storagePorts
+	limits storagePorts
 }
 
-func (r *namespacedStorage) SupportsPrimaryGoalSelection() bool {
-	return r.capability.SupportsPrimaryGoalSelection()
-}
 func (r *namespacedStorage) ConfigurationLimits() jobdb.ConfigurationLimits {
 	return r.limits.ConfigurationLimits()
 }
@@ -333,7 +321,7 @@ func (r *namespacedStorage) SecretResolutionLimits() jobdb.SecretLimits {
 // The toy fixture has storage capabilities but no transported PostgreSQL leases.
 func newNamespacedStorage(rt storagePorts, prefix string) jobdb.ConsumerRuntime {
 	ns := &tenantNamespacedRuntime{runtime: rt, prefix: prefix}
-	return &namespacedStorage{ns, configurationAdapter{ns, rt}, schemaAdapter{ns, rt}, deletionAdapter{ns, rt}, rt, rt}
+	return &namespacedStorage{ns, configurationAdapter{ns, rt}, schemaAdapter{ns, rt}, deletionAdapter{ns, rt}, rt}
 }
 
 type developmentBackendPorts interface {
@@ -351,14 +339,6 @@ func newNamespacedDevelopmentBackend(rt developmentBackendPorts, prefix string) 
 	return &namespacedDevelopmentBackend{backend, developmentAdapter{backend.tenantNamespacedRuntime, rt}}
 }
 
-// Forward actual backend guarantees independently of selection support.
-func (r *namespacedBackend) JobGoalCapabilities() jobdb.JobGoalCapabilities {
-	return r.limits.JobGoalCapabilities()
-}
-func (r *namespacedStorage) JobGoalCapabilities() jobdb.JobGoalCapabilities {
-	return r.limits.JobGoalCapabilities()
-}
-
 // NewProjectBackend explicitly creates/maps real catalog identities for upstream
 // conformance cases that fix symbolic tenant names. Production never uses this
 // adapter; project acceptance tests call the actual PostgreSQL runtime directly.
@@ -367,5 +347,5 @@ func NewProjectBackend(rt interface {
 	jobdb.ProjectCatalog
 }, prefix string) jobdb.ConsumerRuntime {
 	ns := &tenantNamespacedRuntime{runtime: rt, prefix: prefix, projects: rt, projectIDs: map[string]string{}, projectNames: map[string]string{}}
-	return &namespacedBackend{ns, configurationAdapter{ns, rt}, schemaAdapter{ns, rt}, deletionAdapter{ns, rt}, transportAdapter{ns, rt}, rt, rt}
+	return &namespacedBackend{ns, configurationAdapter{ns, rt}, schemaAdapter{ns, rt}, deletionAdapter{ns, rt}, transportAdapter{ns, rt}, rt}
 }

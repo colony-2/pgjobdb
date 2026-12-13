@@ -1,7 +1,6 @@
 package integration_test
 
 import (
-	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -14,23 +13,35 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSubmissionAvailabilitySelectedIdentity(t *testing.T) {
+func TestSubmissionAvailabilityExactJobIdentity(t *testing.T) {
 	newDSN := conformanceDSNFactory(t)
-	for _, route := range []string{"selected-direct", "selected-http"} {
+	for _, route := range []string{"direct-explicit", "http-put"} {
 		t.Run(route, func(t *testing.T) {
 			f := newAvailabilityFixture(t, newDSN(t))
 			submit := f.submitter(route)
 			// Start in the future, then exercise replay again after DB time passes.
 			at := f.databaseTime().Add(time.Second).Truncate(time.Microsecond).Add(123 * time.Nanosecond)
-			req := availabilityRequest("selected", &at)
+			req := availabilityRequest("exact", &at)
 			h, err := submit(f.ctx, req)
 			require.NoError(t, err)
 			descriptor := f.descriptor(h.JobKey)
 			require.Contains(t, descriptor, at.Format(time.RFC3339Nano))
-			var receipt string
-			require.NoError(t, f.db.QueryRowContext(f.ctx, `SELECT receipt::text FROM pgjobdb.job_preparations WHERE job_id='selected'`).Scan(&receipt))
+			preparation := func() string {
+				var state string
+				require.NoError(t, f.db.QueryRowContext(f.ctx, `SELECT to_jsonb(p)::text FROM pgjobdb.job_preparations p WHERE tenant_id=$1 AND job_id=$2`, h.JobKey.TenantId, h.JobKey.JobId).Scan(&state))
+				return state
+			}
+			require.Equal(t, req.Job.JobID, h.JobKey.JobId)
+			accepted := preparation()
+			assertObsolete := func() {
+				obsolete := req
+				obsolete.Job.GoalID = "retained"
+				_, err := submit(f.ctx, obsolete)
+				require.ErrorIs(t, err, jobdb.ErrPrimaryGoalSelectionUnsupported)
+			}
 			replay := func() {
 				f.assertReads(h.JobKey, effectiveAvailability(at))
+				assertObsolete()
 				offset := at.In(time.FixedZone("west", -7*3600))
 				same := req
 				same.Job.AvailableAt = &offset
@@ -53,7 +64,7 @@ func TestSubmissionAvailabilitySelectedIdentity(t *testing.T) {
 				require.Equal(t, jobdb.ExecutionInfrastructureRuntimeIO, infrastructure.Reason)
 				require.Equal(t, "prepare_job", infrastructure.Operation)
 				require.Equal(t, &h.JobKey, infrastructure.JobKey)
-				if route == "selected-direct" {
+				if route == "direct-explicit" {
 					require.ErrorContains(t, err, "submission availability")
 				} else {
 					var cause *jobdb.RemoteExecutionCause
@@ -61,40 +72,30 @@ func TestSubmissionAvailabilitySelectedIdentity(t *testing.T) {
 					require.Equal(t, "runtime_io", cause.Code)
 				}
 				require.Equal(t, descriptor, f.descriptor(h.JobKey))
-				var retained string
-				require.NoError(t, f.db.QueryRowContext(f.ctx, `SELECT receipt::text FROM pgjobdb.job_preparations WHERE job_id='selected'`).Scan(&retained))
-				require.Equal(t, receipt, retained)
+				require.Equal(t, accepted, preparation())
 			}
 			replay()
 			f.waitUntil(effectiveAvailability(at))
 			replay()
 			// Capture the exact original preparation, then exercise native and adapter
 			// published shortcuts with invalid descriptors independently of the facade.
-			var goal string
-			require.NoError(t, f.db.QueryRowContext(f.ctx, `SELECT goal_id FROM pgjobdb.job_facts WHERE job_id='selected'`).Scan(&goal))
-			p := pgjobdb.JobPreparation{Key: h.JobKey, Cell: h.Cell, CellRepo: h.CellRepo, SelectedGoalID: goal, Descriptor: descriptor}
+			p := pgjobdb.JobPreparation{Key: h.JobKey, Cell: h.Cell, CellRepo: h.CellRepo, Descriptor: descriptor}
 			before, err := pgjobdb.PrepareJob(f.ctx, f.db, p)
 			require.NoError(t, err)
 			require.True(t, before.Published)
-			require.Equal(t, &h, before.Receipt)
+			require.Equal(t, h.JobKey, before.Key)
+			require.Equal(t, h.CellID, before.Target.CellID)
 			p.Descriptor = strings.Replace(descriptor, at.Format(time.RFC3339Nano), "9999-12-31T23:59:59.999999001Z", 1)
 			_, err = pgjobdb.PrepareJob(f.ctx, f.db, p)
 			require.ErrorContains(t, err, "submission availability")
-			_, err = (runtimeadapter.Scheduler{DB: f.db}).PrepareJob(f.ctx, runtimecore.JobPreparation{Key: p.Key, Cell: p.Cell, CellRepo: p.CellRepo, SelectedGoalID: p.SelectedGoalID, Descriptor: p.Descriptor})
+			_, err = (runtimeadapter.Scheduler{DB: f.db}).PrepareJob(f.ctx, runtimecore.JobPreparation{Key: p.Key, Cell: p.Cell, CellRepo: p.CellRepo, Descriptor: p.Descriptor})
 			require.ErrorContains(t, err, "submission availability")
 			_, err = f.backend.DeleteJobs(f.ctx, jobdb.DeleteJobsRequest{TenantID: "c2", JobIDs: []string{h.JobKey.JobId}})
 			require.NoError(t, err)
 			f.reopen()
-			// Rebuild the submit closure against the reopened runtime while retaining
-			// the already accepted primary goal (creating another source is forbidden).
-			submit = func(ctx context.Context, r jobdb.SubmitJobRequest) (jobdb.JobHandle, error) {
-				r.Job.GoalID = goal
-				if route == "selected-http" {
-					return f.client.SubmitJob(ctx, r)
-				}
-				return f.backend.SubmitJob(ctx, r)
-			}
-			offset := at.In(time.FixedZone("east", 14*3600))
+			submit = f.submitter(route)
+			assertObsolete()
+			offset := at.In(time.FixedZone("east", 23*3600+59*60))
 			same := req
 			same.Job.AvailableAt = &offset
 			got, err := submit(f.ctx, same)
@@ -105,12 +106,10 @@ func TestSubmissionAvailabilitySelectedIdentity(t *testing.T) {
 			_, err = submit(f.ctx, same)
 			require.ErrorIs(t, err, jobdb.ErrConflict)
 			var executable int
-			require.NoError(t, f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM pgjobdb.jobs WHERE job_id='selected'`).Scan(&executable))
+			require.NoError(t, f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM pgjobdb.jobs WHERE job_id='exact'`).Scan(&executable))
 			require.Zero(t, executable)
 			require.Equal(t, descriptor, f.descriptor(h.JobKey))
-			var retained string
-			require.NoError(t, f.db.QueryRowContext(f.ctx, `SELECT receipt::text FROM pgjobdb.job_preparations WHERE job_id='selected'`).Scan(&retained))
-			require.Equal(t, receipt, retained)
+			require.Equal(t, accepted, preparation())
 		})
 	}
 }

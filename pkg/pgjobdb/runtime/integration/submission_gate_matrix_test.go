@@ -2,7 +2,6 @@ package integration_test
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -55,7 +54,7 @@ func TestSubmissionAvailabilityGateMatrix(t *testing.T) {
 	// CPU and I/O contention cannot consume its observation window.
 	fixtures := make(chan struct{}, 3)
 	for _, route := range availabilityRoutes {
-		for _, kind := range []string{"completion", "exact-success", "goal-success", "mixed"} {
+		for _, kind := range []string{"completion", "exact-success", "mixed"} {
 			for _, timeFirst := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/%s/time-first=%v", route, kind, timeFirst), func(t *testing.T) {
 					t.Parallel()
@@ -65,7 +64,7 @@ func TestSubmissionAvailabilityGateMatrix(t *testing.T) {
 					submit := f.submitter(route)
 					kinds := []string{kind}
 					if kind == "mixed" {
-						kinds = []string{"completion", "exact-success", "goal-success"}
+						kinds = []string{"completion", "exact-success"}
 					}
 					var producers []jobdb.JobHandle
 					var deps []jobdb.Dependency
@@ -77,23 +76,8 @@ func TestSubmissionAvailabilityGateMatrix(t *testing.T) {
 						if k == "completion" {
 							d.Condition = jobdb.JobPrereqComplete
 						}
-						if k == "goal-success" {
-							d.Target = jobdb.DependencyTarget{GoalID: p.GoalID}
-						}
+
 						deps = append(deps, d)
-					}
-					var later jobdb.JobHandle
-					if kind == "goal-success" || kind == "mixed" {
-						p := producers[len(producers)-1]
-						// A failed attempt leaves the goal open for a recovery producer.
-						f.complete(p.JobKey, false)
-						recoveryRequest := availabilityRequest("recovery-producer", nil)
-						recoveryRequest.Job.GoalID = p.GoalID
-						recovery, err := f.backend.SubmitJob(f.ctx, recoveryRequest)
-						require.NoError(t, err)
-						producers[len(producers)-1] = recovery
-						later, err = f.backend.SubmitJob(f.ctx, availabilityRequest("independent-later", nil))
-						require.NoError(t, err)
 					}
 					// Leave room for real installer verification on reopen while the
 					// parallel matrix starts other databases. The assertions still
@@ -107,19 +91,7 @@ func TestSubmissionAvailabilityGateMatrix(t *testing.T) {
 					require.NoError(t, err)
 					pollRequest := req
 					pollRequest.Job.JobID = "consumer-poll"
-					pollSubmit := submit
-					if strings.HasPrefix(route, "selected-") {
-						// The independently live polling consumer needs its own idle goal.
-						origin, err := f.backend.SubmitJob(f.ctx, availabilityRequest("poll-origin", nil))
-						require.NoError(t, err)
-						f.complete(origin.JobKey, false)
-						pollRequest.Job.GoalID = origin.GoalID
-						pollSubmit = f.backend.SubmitJob
-						if route == "selected-http" {
-							pollSubmit = f.client.SubmitJob
-						}
-					}
-					pollHandle, err := pollSubmit(f.ctx, pollRequest)
+					pollHandle, err := submit(f.ctx, pollRequest)
 					require.NoError(t, err)
 					effective := effectiveAvailability(original)
 					f.assertReads(h.JobKey, effective)
@@ -161,21 +133,6 @@ func TestSubmissionAvailabilityGateMatrix(t *testing.T) {
 					} else {
 						f.waitUntil(effective)
 					}
-					// Winning recovery bindings survive reopen and independent completion.
-					if kind == "goal-success" || kind == "mixed" {
-						p := producers[len(producers)-1]
-						goal, err := f.backend.GetGoal(f.ctx, jobdb.GoalKey{TenantId: "c2", GoalID: p.GoalID})
-						require.NoError(t, err)
-						require.NotEmpty(t, goal.SuccessfulJobID)
-						require.Equal(t, p.JobKey.JobId, goal.SuccessfulJobID)
-						before := f.goalBinding(h.JobKey, p.JobKey.JobId)
-						f.complete(later.JobKey, true)
-						f.reopen()
-						require.Equal(t, before, f.goalBinding(h.JobKey, p.JobKey.JobId))
-						goal, err = f.backend.GetGoal(f.ctx, jobdb.GoalKey{TenantId: "c2", GoalID: p.GoalID})
-						require.NoError(t, err)
-						require.Equal(t, p.JobKey.JobId, goal.SuccessfulJobID)
-					}
 					var consumer jobdb.ExecutionLease
 					require.Eventually(t, func() bool {
 						var err error
@@ -205,7 +162,7 @@ func TestSubmissionAvailabilityFailedDependencies(t *testing.T) {
 	newDSN := conformanceDSNFactory(t)
 	fixtures := make(chan struct{}, 3)
 	for _, route := range availabilityRoutes {
-		for _, kind := range []string{"completion", "exact-success", "goal-success"} {
+		for _, kind := range []string{"completion", "exact-success"} {
 			for _, timeFirst := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/%s/time-first=%v", route, kind, timeFirst), func(t *testing.T) {
 					t.Parallel()
@@ -220,9 +177,7 @@ func TestSubmissionAvailabilityFailedDependencies(t *testing.T) {
 					if kind == "completion" {
 						d.Condition = jobdb.JobPrereqComplete
 					}
-					if kind == "goal-success" {
-						d.Target = jobdb.DependencyTarget{GoalID: p.GoalID}
-					}
+
 					at := f.databaseTime().Add(10 * time.Second).Truncate(time.Microsecond).Add(123 * time.Nanosecond)
 					req := availabilityRequest("consumer", &at)
 					req.Job.Dependencies = []jobdb.Dependency{d}
@@ -233,12 +188,7 @@ func TestSubmissionAvailabilityFailedDependencies(t *testing.T) {
 						f.waitUntil(effectiveAvailability(at))
 					}
 					f.complete(p.JobKey, false)
-					if kind == "goal-success" {
-						// Failure of a candidate alone cannot close its open goal.
-						f.deny(h.JobKey)
-						_, err = f.backend.FailGoal(f.ctx, jobdb.FailGoalRequest{GoalKey: jobdb.GoalKey{TenantId: "c2", GoalID: p.GoalID}, Message: "explicitly failed"})
-						require.NoError(t, err)
-					}
+
 					f.reopen()
 					if !timeFirst {
 						require.True(t, f.databaseTime().Before(effectiveAvailability(at)), "missed failed-dependency future observation")
@@ -282,20 +232,4 @@ func TestSubmissionAvailabilityFailedDependencies(t *testing.T) {
 			}
 		}
 	}
-}
-
-func (f *availabilityFixture) goalBinding(key jobdb.JobKey, winner string) jobdb.DependencyWaitInfo {
-	var waitID string
-	require.NoError(f.t, f.db.QueryRowContext(f.ctx, `SELECT wait_id FROM pgjobdb.dependency_waits WHERE job_id=$1`, key.JobId).Scan(&waitID))
-	wait, err := f.backend.GetDependencyWait(f.ctx, jobdb.DependencyWaitKey{JobKey: key, WaitID: waitID})
-	require.NoError(f.t, err)
-	found := false
-	for _, d := range wait.Dependencies {
-		if d.Target.GoalID != "" {
-			require.Equal(f.t, winner, d.SatisfiedByJobID)
-			found = true
-		}
-	}
-	require.True(f.t, found)
-	return wait
 }

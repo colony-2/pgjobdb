@@ -30,7 +30,6 @@ func TestLeaseEventRuntimeDriverQueryCounts(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, backend.Close(ctx)) })
 	ids := []string{}
-	goals := []string{}
 	jobs, workers, leases := []string{}, []string{}, []string{}
 	// 100 cells and 240 jobs, with multiple renewals for each lease. Every call
 	// goes through the real scheduler; chapter/payload data is irrelevant to reads.
@@ -43,11 +42,6 @@ func TestLeaseEventRuntimeDriverQueryCounts(t *testing.T) {
 		c := i % 100
 		_, err := pgjobdb.SubmitJob(ctx, db, pgjobdb.SubmitJobRequest{Cell: fmt.Sprintf("cell%d", c), CellRepo: fmt.Sprintf("example.test/cell%d", c), TenantID: "c2", JobID: pgjobdb.JobID(fmt.Sprintf("job%d", i)), WorkerID: "submitter", JobType: "collect"})
 		require.NoError(t, err)
-		if i < 100 {
-			var goal string
-			require.NoError(t, db.QueryRowContext(ctx, `SELECT goal_id FROM pgjobdb.job_facts WHERE tenant_id='c2' AND job_id=$1`, fmt.Sprintf("job%d", i)).Scan(&goal))
-			goals = append(goals, goal)
-		}
 		worker := fmt.Sprintf("worker%d", c)
 		lease, err := pgjobdb.GetJobLease(ctx, db, "c2", pgjobdb.JobID(fmt.Sprintf("job%d", i)), pgjobdb.WorkerID(worker), pgjobdb.WorkSelector{JobTypes: []pgjobdb.JobType{"collect"}}, pgjobdb.GetJobLeaseOptions{})
 		require.NoError(t, err)
@@ -63,13 +57,12 @@ func TestLeaseEventRuntimeDriverQueryCounts(t *testing.T) {
 		}
 	}
 
-	// Plans exercise the same SQL used by runtime reads, including the deduplicated
-	// additional-goal relation and tenant-qualified joins.
+	// Plans exercise the same exact-job predicates and tenant-qualified joins as runtime reads.
 	recorder := &listQueryRecorder{DB: db}
 	for _, n := range []int{1, 100} {
-		_, err = pgjobdb.ListLeaseEvents(ctx, recorder, jobdb.ListLeaseEventsRequest{TenantID: "c2", PageSize: 100, CellIDs: ids[:n], GoalIDs: goals[:n]})
+		_, err = pgjobdb.ListLeaseEvents(ctx, recorder, jobdb.ListLeaseEventsRequest{TenantID: "c2", PageSize: 100, CellIDs: ids[:n], JobIDs: jobs[:n]})
 		require.NoError(t, err)
-		recordLeaseEventPlan(t, db, recorder, fmt.Sprintf("lease-events-goals-%d", n))
+		recordLeaseEventPlan(t, db, recorder, fmt.Sprintf("lease-events-jobs-%d", n))
 	}
 
 	// A second runtime/connection accepts a cursor signed by the first instance.
@@ -92,13 +85,13 @@ func TestLeaseEventRuntimeDriverQueryCounts(t *testing.T) {
 			for _, size := range []int{1, 100, 200} {
 				for _, n := range []int{1, 100} {
 					t.Run(fmt.Sprintf("size%d-cardinality%d", size, n), func(t *testing.T) {
-						req := jobdb.ListLeaseEventsRequest{TenantID: "c2", PageSize: size, CellIDs: ids[:n], GoalIDs: goals[:n], JobIDs: jobs[:n], WorkerIDs: workers[:n], LeaseIDs: leases[:n]}
+						req := jobdb.ListLeaseEventsRequest{TenantID: "c2", PageSize: size, CellIDs: ids[:n], JobIDs: jobs[:n], WorkerIDs: workers[:n], LeaseIDs: leases[:n]}
 						counted.queries.Store(0)
 						page, err := rt.ListLeaseEvents(ctx, req)
 						require.NoError(t, err)
 						require.EqualValues(t, 2, counted.queries.Load())
 						require.Len(t, page.Events, min(size, 3*n))
-						t.Logf("driver reads=%d pageSize=%d cell/goal/job/worker/leaseFilters=%d returned=%d", counted.queries.Load(), size, n, len(page.Events))
+						t.Logf("driver reads=%d pageSize=%d cell/job/worker/leaseFilters=%d returned=%d", counted.queries.Load(), size, n, len(page.Events))
 						if page.NextPageToken != "" {
 							req.PageToken = page.NextPageToken
 							counted.queries.Store(0)
@@ -141,7 +134,7 @@ func TestLeaseEventRenewableAndKeepAlive(t *testing.T) {
 
 func recordLeaseEventPlan(t *testing.T, db *sql.DB, d *listQueryRecorder, name string) {
 	t.Helper()
-	require.Contains(t, d.query, "e.goal_id=ANY(")
+	require.Contains(t, d.query, "e.job_id=ANY(")
 	require.NotContains(t, d.query, "goal_candidates")
 	require.NotContains(t, d.query, "OFFSET")
 	rows, err := db.Query("EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON) "+d.query, d.args...)

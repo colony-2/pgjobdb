@@ -43,6 +43,9 @@ func newMigrationCmd(migrate bool) *cobra.Command {
 		if migrate && strings.TrimSpace(reportPath) == "" {
 			return fmt.Errorf("--report-file is required")
 		}
+		if migrate {
+			return fmt.Errorf("migration requires a verified offline admission controller for PostgreSQL and the shared store")
+		}
 		ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 		defer cancel()
 		db, err := sql.Open("postgres", dsn)
@@ -54,29 +57,11 @@ func newMigrationCmd(migrate bool) *cobra.Command {
 			return fmt.Errorf("connect to migration database failed")
 		}
 		install := installer.Installer{DB: db}
-		if !migrate {
-			report, err := install.CheckMigration(ctx)
-			if err != nil {
-				return fmt.Errorf("inspect migration: %s", strings.ReplaceAll(err.Error(), dsn, "[database]"))
-			}
-			return json.NewEncoder(cmd.OutOrStdout()).Encode(report)
-		}
-		report, err := os.OpenFile(reportPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		inventory, err := install.CheckGoalRetirement(ctx)
 		if err != nil {
-			return fmt.Errorf("create staged report (existing evidence is never overwritten): %w", err)
+			return fmt.Errorf("inspect migration: %s", strings.ReplaceAll(err.Error(), dsn, "[database]"))
 		}
-		defer report.Close()
-		confirmation, err := install.MigrateWithReport(ctx, syncedReport{report})
-		// A staged report alone never establishes commit. Emit confirmation even
-		// on uncertain acknowledgment so operators can reconcile before retrying.
-		outputErr := json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
-			StagedReport string                       `json:"stagedReport"`
-			Confirmation installer.CommitConfirmation `json:"confirmation"`
-		}{reportPath, confirmation})
-		if err != nil {
-			return fmt.Errorf("migration not confirmed; retain staged evidence and reconcile on a fresh connection before retry: %s", strings.ReplaceAll(err.Error(), dsn, "[database]"))
-		}
-		return outputErr
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(inventory)
 	}}
 	cmd.Flags().StringVar(&dsn, "postgres-dsn", "", "explicit PostgreSQL database to inspect or migrate")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "maximum offline migration time")

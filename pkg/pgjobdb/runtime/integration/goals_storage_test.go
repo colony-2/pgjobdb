@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/colony-2/jobdb/pkg/jobdb"
-	"github.com/colony-2/jobdb/pkg/jobdb/runtimetest"
 	"github.com/colony-2/pgjobdb/pkg/pgjobdb"
 	"github.com/stretchr/testify/require"
 )
@@ -36,7 +35,7 @@ func nativeGoalWait(id, goal string) *jobdb.DependencyWait {
 	return &jobdb.DependencyWait{WaitID: id, Dependencies: []jobdb.Dependency{{Target: jobdb.DependencyTarget{GoalID: goal}, Condition: jobdb.JobPrereqSuccess}}}
 }
 
-func TestPostgresGoalReservationAndRetention(t *testing.T) {
+func TestPostgresExactReservationAndRetention(t *testing.T) {
 	runDatabaseTest(t, func(ctx context.Context, db *sql.DB) {
 		_, err := pgjobdb.CreateCell(ctx, db, jobdb.CreateCellRequest{TenantID: "c2", Name: "test", Repo: "example.test/test"})
 		require.NoError(t, err)
@@ -44,8 +43,7 @@ func TestPostgresGoalReservationAndRetention(t *testing.T) {
 		prepared, err := pgjobdb.PrepareJob(ctx, db, req)
 		require.NoError(t, err)
 		require.False(t, prepared.Published)
-		_, err = pgjobdb.GetGoal(ctx, db, jobdb.GoalKey{TenantId: "c2", GoalID: prepared.GoalID})
-		require.ErrorIs(t, err, jobdb.ErrGoalNotFound)
+		require.Empty(t, prepared.GoalID)
 		_, err = pgjobdb.GetJob(ctx, db, "c2", "reserved")
 		require.ErrorIs(t, err, pgjobdb.ErrJobNotFound)
 		conn, err := db.Conn(ctx)
@@ -58,33 +56,26 @@ func TestPostgresGoalReservationAndRetention(t *testing.T) {
 		_, err = pgjobdb.PrepareJob(ctx, conn, req)
 		require.ErrorIs(t, err, jobdb.ErrConflict)
 		req.Descriptor = "semantic-request"
-		_, err = submitCellJob(ctx, conn, pgjobdb.SubmitJobRequest{Cell: "test", CellRepo: "example.test/test", TenantID: "c2", JobID: "reserved", GoalID: prepared.GoalID, JobType: "work", WorkerID: "publisher"})
+		_, err = submitCellJob(ctx, conn, pgjobdb.SubmitJobRequest{Cell: "test", CellRepo: "example.test/test", TenantID: "c2", JobID: "reserved", JobType: "work", WorkerID: "publisher"})
 		require.NoError(t, err)
-		var active, facts string
+		var active, facts sql.NullString
 		require.NoError(t, db.QueryRowContext(ctx, `SELECT j.goal_id,f.goal_id FROM pgjobdb.jobs j JOIN pgjobdb.job_facts f USING(tenant_id,job_id) WHERE j.job_id='reserved'`).Scan(&active, &facts))
-		require.Equal(t, prepared.GoalID, active)
+		require.False(t, active.Valid)
 		require.Equal(t, active, facts)
 		var count int
 		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname='pgjobdb' AND tablename IN ('goals','goal_candidates')`).Scan(&count))
 		require.Zero(t, count)
 		lease := nativeGoalLease(t, ctx, conn, "reserved")
-		before, err := pgjobdb.GetGoal(ctx, db, jobdb.GoalKey{TenantId: "c2", GoalID: prepared.GoalID})
-		require.NoError(t, err)
 		require.NoError(t, lease.Complete(ctx, conn, pgjobdb.Completion{Status: pgjobdb.CompletionFailedApp}))
-		after, err := pgjobdb.GetGoal(ctx, db, before.GoalKey)
-		require.NoError(t, err)
-		require.Equal(t, before, after, "failed candidates do not rewrite goals")
 		_, err = pgjobdb.DeleteJobs(ctx, db, pgjobdb.DeleteJobsRequest{TenantID: "c2", JobIDs: []pgjobdb.JobID{"reserved"}})
 		require.NoError(t, err)
-		failed, err := pgjobdb.FailGoal(ctx, db, jobdb.FailGoalRequest{GoalKey: before.GoalKey, Message: "retained failure"})
-		require.NoError(t, err)
-		require.Equal(t, []string{"reserved"}, failed.Failure.TerminalJobIDs)
 		retry, err = pgjobdb.PrepareJob(ctx, conn, req)
 		require.NoError(t, err)
 		require.True(t, retry.Published)
-		require.Equal(t, prepared.GoalID, retry.GoalID)
-		require.NoError(t, db.QueryRowContext(ctx, `SELECT goal_id FROM pgjobdb.jobs_archive WHERE job_id='reserved'`).Scan(&active))
-		require.Equal(t, prepared.GoalID, active)
+		require.Equal(t, prepared.Key, retry.Key)
+		var archived string
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT completion_status FROM pgjobdb.jobs_archive WHERE job_id='reserved'`).Scan(&archived))
+		require.Equal(t, "failed_app", archived)
 	})
 }
 
@@ -117,15 +108,15 @@ func raceGoalWrites(t *testing.T, ctx context.Context, db *sql.DB, a, b func(pgj
 	require.NoError(t, gate.Commit())
 	return []error{<-out, <-out}
 }
-func TestPostgresGoalIndependentWriters(t *testing.T) {
+func TestPostgresExactIndependentWriters(t *testing.T) {
 	runDatabaseTest(t, func(ctx context.Context, db *sql.DB) {
 		t.Run("register_and_resolve", func(t *testing.T) {
-			p := nativeGoalJob(t, ctx, db, "resolve-producer")
-			nativeGoalJob(t, ctx, db, "resolve-consumer")
+			p := nativeExactJob(t, ctx, db, "resolve-producer")
+			nativeExactJob(t, ctx, db, "resolve-consumer")
 			lp := nativeGoalLease(t, ctx, db, "resolve-producer")
 			lc := nativeGoalLease(t, ctx, db, "resolve-consumer")
 			errs := raceGoalWrites(t, ctx, db, func(q pgjobdb.DB) error {
-				return lc.Reschedule(ctx, q, pgjobdb.RescheduleRequest{RouteJobType: "work", WorkKind: pgjobdb.WorkKindJob, DependencyWait: nativeGoalWait("join", p.GoalID)})
+				return lc.Reschedule(ctx, q, pgjobdb.RescheduleRequest{RouteJobType: "work", WorkKind: pgjobdb.WorkKindJob, DependencyWait: nativeExactWait("join", p.JobID)})
 			}, func(q pgjobdb.DB) error {
 				return lp.Complete(ctx, q, pgjobdb.Completion{Status: pgjobdb.CompletionSuccess})
 			})
@@ -138,14 +129,14 @@ func TestPostgresGoalIndependentWriters(t *testing.T) {
 			require.Equal(t, "resolve-producer", w.Dependencies[0].SatisfiedByJobID)
 		})
 		t.Run("graph_write_skew", func(t *testing.T) {
-			a := nativeGoalJob(t, ctx, db, "cycle-a")
-			b := nativeGoalJob(t, ctx, db, "cycle-b")
+			a := nativeExactJob(t, ctx, db, "cycle-a")
+			b := nativeExactJob(t, ctx, db, "cycle-b")
 			la := nativeGoalLease(t, ctx, db, "cycle-a")
 			lb := nativeGoalLease(t, ctx, db, "cycle-b")
 			errs := raceGoalWrites(t, ctx, db, func(q pgjobdb.DB) error {
-				return la.Reschedule(ctx, q, pgjobdb.RescheduleRequest{RouteJobType: "work", WorkKind: pgjobdb.WorkKindJob, DependencyWait: nativeGoalWait("join", b.GoalID)})
+				return la.Reschedule(ctx, q, pgjobdb.RescheduleRequest{RouteJobType: "work", WorkKind: pgjobdb.WorkKindJob, DependencyWait: nativeExactWait("join", b.JobID)})
 			}, func(q pgjobdb.DB) error {
-				return lb.Reschedule(ctx, q, pgjobdb.RescheduleRequest{RouteJobType: "work", WorkKind: pgjobdb.WorkKindJob, DependencyWait: nativeGoalWait("join", a.GoalID)})
+				return lb.Reschedule(ctx, q, pgjobdb.RescheduleRequest{RouteJobType: "work", WorkKind: pgjobdb.WorkKindJob, DependencyWait: nativeExactWait("join", a.JobID)})
 			})
 			count := 0
 			for _, err := range errs {
@@ -157,38 +148,31 @@ func TestPostgresGoalIndependentWriters(t *testing.T) {
 			require.Equal(t, 1, count)
 		})
 		t.Run("publication_and_closure", func(t *testing.T) {
-			a := nativeGoalJob(t, ctx, db, "publish-a")
-			retireNativeMember(t, ctx, db, "publish-a")
-			p, err := pgjobdb.PrepareJob(ctx, db, pgjobdb.JobPreparation{Cell: "test", CellRepo: "example.test/test", Key: jobdb.JobKey{TenantId: "c2"}, RequestID: "restart-op", PriorJobID: "publish-a", ShareGoal: true, Descriptor: "same"})
-			require.NoError(t, err)
+			source := nativeExactJob(t, ctx, db, "publish-a")
+			lease := nativeGoalLease(t, ctx, db, "publish-a")
 			errs := raceGoalWrites(t, ctx, db, func(q pgjobdb.DB) error {
-				_, e := submitCellJob(ctx, q, pgjobdb.SubmitJobRequest{Cell: "test", CellRepo: "example.test/test", TenantID: "c2", JobID: pgjobdb.JobID(p.Key.JobId), GoalID: p.GoalID, ShareGoal: true, WorkerID: "publish", JobType: "work"})
+				_, e := pgjobdb.SubmitJob(ctx, q, pgjobdb.SubmitJobRequest{Cell: "test", CellRepo: "example.test/test", TenantID: "c2", JobID: "publish-b", WorkerID: "publish", JobType: "work", Dependencies: nativeExactWait("submission", source.JobID).Dependencies})
 				return e
 			}, func(q pgjobdb.DB) error {
-				_, e := pgjobdb.FailGoal(ctx, q, jobdb.FailGoalRequest{GoalKey: nativeGoalKey(a), Message: "closed"})
-				return e
+				return lease.Complete(ctx, q, pgjobdb.Completion{Status: pgjobdb.CompletionFailedApp})
 			})
 			for _, err := range errs {
-				if err != nil {
-					require.ErrorIs(t, err, jobdb.ErrGoalConflict)
-				}
+				require.NoError(t, err)
 			}
-			g, err := pgjobdb.GetGoal(ctx, db, nativeGoalKey(a))
+			wait, err := pgjobdb.GetDependencyWait(ctx, db, jobdb.DependencyWaitKey{JobKey: jobdb.JobKey{TenantId: "c2", JobId: "publish-b"}, WaitID: "submission"})
 			require.NoError(t, err)
-			var n int
-			require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM pgjobdb.job_facts WHERE goal_id=$1`, a.GoalID).Scan(&n))
-			require.Equal(t, n-1, len(g.Failure.NonTerminalJobIDs)+len(g.Failure.TerminalJobIDs))
-			require.NotContains(t, g.Failure.NonTerminalJobIDs, g.FailureJobID)
+			require.Equal(t, jobdb.DependencyFailed, wait.State)
+			require.Equal(t, "publish-a", wait.Failure.JobID)
 		})
 	})
 }
-func TestPostgresGoalDeadlineAndPagination(t *testing.T) {
+func TestPostgresExactDeadlineAndPagination(t *testing.T) {
 	runDatabaseTest(t, func(ctx context.Context, db *sql.DB) {
-		producer := nativeGoalJob(t, ctx, db, "producer")
-		nativeGoalJob(t, ctx, db, "consumer")
+		producer := nativeExactJob(t, ctx, db, "producer")
+		nativeExactJob(t, ctx, db, "consumer")
 		lease := nativeGoalLease(t, ctx, db, "consumer")
 		deadline := time.Now().Add(120 * time.Millisecond)
-		w := nativeGoalWait("timeout", producer.GoalID)
+		w := nativeExactWait("timeout", producer.JobID)
 		w.Deadline = &deadline
 		require.NoError(t, lease.Reschedule(ctx, db, pgjobdb.RescheduleRequest{RouteJobType: "resume", WorkKind: pgjobdb.WorkKindJob, DependencyWait: w}))
 		key := jobdb.DependencyWaitKey{JobKey: jobdb.JobKey{TenantId: "c2", JobId: "consumer"}, WaitID: w.WaitID}
@@ -211,16 +195,16 @@ func TestPostgresGoalDeadlineAndPagination(t *testing.T) {
 		info, err := pgjobdb.GetDependencyWait(ctx, db, key)
 		require.NoError(t, err)
 		require.Equal(t, jobdb.DependencyTimedOut, info.State)
-		group := nativeGoalJob(t, ctx, db, "group")
+		group := nativeExactJob(t, ctx, db, "group")
 		retireNativeMember(t, ctx, db, string(group.JobID))
+		keys := []pgjobdb.JobKey{{TenantID: "c2", JobID: group.JobID}}
 		for i := 0; i < 4; i++ {
 			id := fmt.Sprintf("page-%d", i)
-			_, request := selectedNative(t, runtimetest.PrimaryGoalContext(ctx), db, id, group.GoalID, nil)
-			_, err := pgjobdb.SubmitJob(runtimetest.PrimaryGoalContext(ctx), db, request)
-			require.NoError(t, err)
+			job := nativeExactJob(t, ctx, db, id)
+			keys = append(keys, pgjobdb.JobKey{TenantID: "c2", JobID: job.JobID})
 			retireNativeMember(t, ctx, db, id)
 		}
-		opts := pgjobdb.ListJobsOptions{TenantIDs: []pgjobdb.TenantID{"c2"}, GoalIDs: []string{group.GoalID}, PageSize: 2}
+		opts := pgjobdb.ListJobsOptions{TenantIDs: []pgjobdb.TenantID{"c2"}, JobKeys: keys, PageSize: 2}
 		seen := map[pgjobdb.JobID]bool{}
 		for {
 			page, err := pgjobdb.ListJobs(ctx, db, opts)
@@ -235,63 +219,63 @@ func TestPostgresGoalDeadlineAndPagination(t *testing.T) {
 			opts.PageToken = page.NextPageToken
 		}
 		require.Len(t, seen, 5)
-		opts.GoalIDs = []string{producer.GoalID}
+		opts.JobKeys = []pgjobdb.JobKey{{TenantID: "c2", JobID: producer.JobID}}
 		_, err = pgjobdb.ListJobs(ctx, db, opts)
-		require.Error(t, err, "page token binds goal filter")
+		require.ErrorContains(t, err, "invalid job page token", "page token binds exact-job filter")
 	})
 }
 
-func TestPostgresGoalOrderedOutcomesAndDeletion(t *testing.T) {
+func TestPostgresExactOrderedOutcomesAndDeletion(t *testing.T) {
 	runDatabaseTest(t, func(ctx context.Context, db *sql.DB) {
-		good := nativeGoalJob(t, ctx, db, "good")
-		bad := nativeGoalJob(t, ctx, db, "bad")
-		open := nativeGoalJob(t, ctx, db, "open")
+		nativeExactJob(t, ctx, db, "good")
+		nativeExactJob(t, ctx, db, "bad")
+		open := nativeExactJob(t, ctx, db, "open")
 		require.NoError(t, nativeGoalLease(t, ctx, db, "good").Complete(ctx, db, pgjobdb.Completion{Status: pgjobdb.CompletionSuccess}))
-		failed, err := pgjobdb.FailGoal(ctx, db, jobdb.FailGoalRequest{GoalKey: nativeGoalKey(bad), Message: "blocked"})
-		require.NoError(t, err)
-		deps := []jobdb.Dependency{{Target: jobdb.DependencyTarget{JobID: "good"}, Condition: jobdb.JobPrereqSuccess}, {Target: jobdb.DependencyTarget{GoalID: bad.GoalID}, Condition: jobdb.JobPrereqSuccess}, {Target: jobdb.DependencyTarget{GoalID: open.GoalID}, Condition: jobdb.JobPrereqSuccess}}
-		_, err = submitCellJob(ctx, db, pgjobdb.SubmitJobRequest{Cell: "test", CellRepo: "example.test/test", TenantID: "c2", JobID: "ordered", WorkerID: "submit", JobType: "work", Dependencies: deps})
+		require.NoError(t, nativeGoalLease(t, ctx, db, "bad").Complete(ctx, db, pgjobdb.Completion{Status: pgjobdb.CompletionFailedApp}))
+		deps := []jobdb.Dependency{{Target: jobdb.DependencyTarget{JobID: "good"}, Condition: jobdb.JobPrereqSuccess}, {Target: jobdb.DependencyTarget{JobID: "bad"}, Condition: jobdb.JobPrereqSuccess}, {Target: jobdb.DependencyTarget{JobID: "open"}, Condition: jobdb.JobPrereqSuccess}}
+		_, err := submitCellJob(ctx, db, pgjobdb.SubmitJobRequest{Cell: "test", CellRepo: "example.test/test", TenantID: "c2", JobID: "ordered", WorkerID: "submit", JobType: "work", Dependencies: deps})
 		require.NoError(t, err)
 		key := jobdb.DependencyWaitKey{JobKey: jobdb.JobKey{TenantId: "c2", JobId: "ordered"}, WaitID: "submission"}
 		w, err := pgjobdb.GetDependencyWait(ctx, db, key)
 		require.NoError(t, err)
 		require.Equal(t, jobdb.DependencyFailed, w.State)
 		require.Equal(t, 1, *w.FailedDependencyIndex)
-		require.Equal(t, *failed.Failure, *w.Failure)
+		require.Equal(t, "bad", w.Failure.JobID)
 		require.Equal(t, "good", w.Dependencies[0].SatisfiedByJobID)
 		require.Equal(t, jobdb.DependencyCancelled, w.Dependencies[2].State)
 		deps[0].Condition = jobdb.JobPrereqComplete
 		_, err = submitCellJob(ctx, db, pgjobdb.SubmitJobRequest{Cell: "test", CellRepo: "example.test/test", TenantID: "c2", JobID: "ordered", WorkerID: "submit", JobType: "work", Dependencies: deps})
 		require.ErrorIs(t, err, jobdb.ErrConflict)
 		// Cancelling a pending consumer removes subscriptions, retaining its outcome.
-		nativeGoalJob(t, ctx, db, "abandoned")
+		nativeExactJob(t, ctx, db, "abandoned")
 		l := nativeGoalLease(t, ctx, db, "abandoned")
-		require.NoError(t, l.Reschedule(ctx, db, pgjobdb.RescheduleRequest{RouteJobType: "work", WorkKind: pgjobdb.WorkKindJob, DependencyWait: nativeGoalWait("join", open.GoalID)}))
-		_, err = pgjobdb.DeleteJobs(ctx, db, pgjobdb.DeleteJobsRequest{TenantID: "c2", JobIDs: []pgjobdb.JobID{"abandoned", "open"}})
+		require.NoError(t, l.Reschedule(ctx, db, pgjobdb.RescheduleRequest{RouteJobType: "work", WorkKind: pgjobdb.WorkKindJob, DependencyWait: nativeExactWait("join", open.JobID)}))
+		_, err = pgjobdb.DeleteJobs(ctx, db, pgjobdb.DeleteJobsRequest{TenantID: "c2", JobIDs: []pgjobdb.JobID{"abandoned"}})
 		require.NoError(t, err)
-		retained, err := pgjobdb.GetDependencyWait(ctx, db, jobdb.DependencyWaitKey{JobKey: jobdb.JobKey{TenantId: "c2", JobId: "abandoned"}, WaitID: "join"})
-		require.NoError(t, err)
-		require.Equal(t, jobdb.DependencyCancelled, retained.State)
-		g, err := pgjobdb.GetGoal(ctx, db, nativeGoalKey(open))
-		require.NoError(t, err)
-		require.Equal(t, jobdb.GoalOpen, g.State)
+		_, err = pgjobdb.GetDependencyWait(ctx, db, jobdb.DependencyWaitKey{JobKey: jobdb.JobKey{TenantId: "c2", JobId: "abandoned"}, WaitID: "join"})
+		require.ErrorContains(t, err, "job not found")
+		var retainedState string
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT state FROM pgjobdb.dependency_waits WHERE tenant_id='c2' AND job_id='abandoned' AND wait_id='join'`).Scan(&retainedState))
+		require.Equal(t, "CANCELLED", retainedState)
+		nativeGoalLease(t, ctx, db, "open")
 		var n int
 		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM pgjobdb.dependency_targets WHERE job_id='abandoned'`).Scan(&n))
 		require.Zero(t, n)
-		own, err := pgjobdb.GetGoal(ctx, db, nativeGoalKey(good))
+		own, err := pgjobdb.GetJob(ctx, db, "c2", "good")
 		require.NoError(t, err)
-		require.Equal(t, jobdb.GoalSucceeded, own.State)
+		require.NotNil(t, own.CompletionStatus)
+		require.Equal(t, pgjobdb.CompletionSuccess, *own.CompletionStatus)
 	})
 }
 
-func TestPostgresGoalLateSettlementHonorsDeadline(t *testing.T) {
+func TestPostgresExactLateSettlementHonorsDeadline(t *testing.T) {
 	runDatabaseTest(t, func(ctx context.Context, db *sql.DB) {
-		p := nativeGoalJob(t, ctx, db, "late-producer")
-		nativeGoalJob(t, ctx, db, "late-consumer")
+		p := nativeExactJob(t, ctx, db, "late-producer")
+		nativeExactJob(t, ctx, db, "late-consumer")
 		producer := nativeGoalLease(t, ctx, db, "late-producer")
 		consumer := nativeGoalLease(t, ctx, db, "late-consumer")
 		deadline := time.Now().Add(100 * time.Millisecond)
-		wait := nativeGoalWait("join", p.GoalID)
+		wait := nativeExactWait("join", p.JobID)
 		wait.Deadline = &deadline
 		req := pgjobdb.RescheduleRequest{RouteJobType: "work", WorkKind: pgjobdb.WorkKindJob, DependencyWait: wait}
 		require.NoError(t, consumer.Reschedule(ctx, db, req))

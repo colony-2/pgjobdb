@@ -137,6 +137,10 @@ func structure(ctx context.Context, q Queryer, format int) (string, error) {
 		query = strings.Replace(query, "t.tgname IN (", "t.tgname IN ('archive_resource_state',", 1)
 		query = strings.Replace(query, " ) objects", " UNION ALL SELECT 'invalid_scheduler_clock' WHERE NOT ("+schedulerClockCheck+")\n ) objects", 1)
 	}
+	if format >= goalRetirementFormat {
+		query = strings.Replace(query, "p.proname IN (", "p.proname IN ('_immutable_restart_source','_exact_preparation_descriptor',", 1)
+		query = strings.Replace(query, "t.tgname IN (", "t.tgname IN ('immutable_restart_source',", 1)
+	}
 	rows, err := q.QueryContext(ctx, query)
 	if err != nil {
 		return "", err
@@ -216,6 +220,9 @@ func Verify(ctx context.Context, q Queryer) error {
 	}
 	if format == cellConfigurationFormat {
 		return verifyCellConfigurationBinding(ctx, q, r, receiptBytes, certified, cellCertified, priorStructure)
+	}
+	if format == goalRetirementFormat {
+		return verifyGoalRetirementBinding(ctx, q, r, receiptBytes)
 	}
 	if cellCertified {
 		return fmt.Errorf("unexpected project cell configuration certification for format %d", format)

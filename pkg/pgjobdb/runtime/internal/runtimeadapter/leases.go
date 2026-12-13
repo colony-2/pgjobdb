@@ -117,7 +117,7 @@ func leaseFromPgjobdb(lease pgjobdb.JobLease, requestedDuration time.Duration) (
 		duration = time.Minute
 	}
 	snapshot := runtimecore.LeaseSnapshot{CrashBudgetRemaining: lease.CrashBudgetRemaining, ResourceResume: lease.ResourceResume, ResourceBackoff: lease.ResourceBackoff,
-		GoalID: lease.GoalID, Cell: lease.Cell,
+		Cell: lease.Cell,
 		Identity: runtimecore.LeaseIdentity{
 			JobKey:  jobdb.JobKey{TenantId: string(lease.TenantID), JobId: string(lease.JobID)},
 			LeaseID: lease.LeaseID, WorkerID: string(lease.WorkerID), ExpiresAt: lease.ExpiresAt,

@@ -24,6 +24,10 @@ func cellTx(ctx context.Context, db DB, tenant string, fn func(*sql.Tx, *cellsta
 }
 
 func withCellTx(ctx context.Context, db DB, tenant string, mutate bool, fn func(*sql.Tx, *cellstate.State) error) (err error) {
+	return withCellTxOptions(ctx, db, tenant, mutate, nil, fn)
+}
+
+func withCellTxOptions(ctx context.Context, db DB, tenant string, mutate bool, options *sql.TxOptions, fn func(*sql.Tx, *cellstate.State) error) (err error) {
 	if err := validateDB(ctx, db); err != nil {
 		return err
 	}
@@ -42,7 +46,7 @@ func withCellTx(ctx context.Context, db DB, tenant string, mutate bool, fn func(
 	} else if starter, ok := db.(interface {
 		BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
 	}); ok {
-		tx, err = starter.BeginTx(ctx, nil)
+		tx, err = starter.BeginTx(ctx, options)
 		if err != nil {
 			return err
 		}
@@ -238,7 +242,6 @@ func RetireCell(ctx context.Context, db DB, req jobdb.RetireCellRequest) (out jo
 		out, e = s.Retire(ctx, req, func(id string) (bool, error) {
 			var busy bool
 			e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pgjobdb.jobs j JOIN pgjobdb.job_facts f USING(tenant_id,job_id) WHERE f.tenant_id=$1 AND f.cell_id=$2)
-    OR EXISTS(SELECT 1 FROM pgjobdb.retained_goal_projection WHERE tenant_id=$1 AND cell_id=$2 AND state='OPEN')
     OR EXISTS(SELECT 1 FROM pgjobdb.job_preparations p WHERE tenant_id=$1 AND NOT published AND cell_id=$2)`, req.TenantID, id).Scan(&busy)
 			return busy, e
 		})

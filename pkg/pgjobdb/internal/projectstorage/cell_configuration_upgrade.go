@@ -8,6 +8,7 @@ import (
 
 const (
 	cellConfigurationFormat = 17
+	goalRetirementFormat    = 18
 	cellConfigurationTable  = "pgjobdb.cell_configuration"
 )
 

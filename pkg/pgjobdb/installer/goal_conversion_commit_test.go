@@ -21,7 +21,8 @@ import (
 // the installer nor this driver retries the uncertain transaction.
 type lostCommitConnector struct {
 	driver.Connector
-	lose atomic.Bool
+	lose         atomic.Bool
+	beforeCommit func()
 }
 
 func (c *lostCommitConnector) Connect(ctx context.Context) (driver.Conn, error) {
@@ -57,6 +58,9 @@ type lostCommitTx struct {
 }
 
 func (t lostCommitTx) Commit() error {
+	if t.owner.beforeCommit != nil {
+		t.owner.beforeCommit()
+	}
 	if err := t.Tx.Commit(); err != nil {
 		return err
 	}

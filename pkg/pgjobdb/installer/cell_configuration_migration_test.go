@@ -160,7 +160,12 @@ func TestPostgresCellConfigurationFreshInstall(t *testing.T) {
 			install := installer.Installer{DB: db}
 			require.NoError(t, install.Apply(ctx))
 			require.NoError(t, install.Apply(ctx))
-			_, err := db.ExecContext(ctx, pgjobdb.SQL)
+			connection, err := db.Conn(ctx)
+			require.NoError(t, err)
+			defer connection.Close()
+			_, err = connection.ExecContext(ctx, pgjobdb.SQL)
+			require.ErrorContains(t, err, "existing database requires explicit verification or offline migration")
+			_, err = connection.ExecContext(ctx, "ROLLBACK")
 			require.NoError(t, err)
 			require.NoError(t, install.Verify(ctx))
 			var format int
@@ -168,7 +173,7 @@ func TestPostgresCellConfigurationFreshInstall(t *testing.T) {
 			const query = `SELECT format_version,to_regclass('pgjobdb.cell_configuration') IS NOT NULL,
 to_regclass('public.jobdb_project_catalog') IS NOT NULL FROM pgjobdb.installation WHERE name='pgjobdb'`
 			require.NoError(t, db.QueryRowContext(ctx, query).Scan(&format, &localStore, &projectCatalog))
-			require.Equal(t, 17, format)
+			require.Equal(t, installer.FormatVersion, format)
 			require.True(t, localStore)
 			require.False(t, projectCatalog)
 		})

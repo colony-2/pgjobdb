@@ -99,7 +99,7 @@ func TestAppendListCursorBindsFilterKind(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEmpty(t, page.NextPageToken)
 		query.PageToken = page.NextPageToken
-		query.GoalIDs, query.AppendKeys = query.AppendKeys, nil
+		query.JobTypes, query.AppendKeys = query.AppendKeys, nil
 		_, err = rt.ListJobs(ctx, query)
 		require.ErrorContains(t, err, "invalid job page token")
 	})

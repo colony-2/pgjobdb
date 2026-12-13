@@ -21,6 +21,8 @@ sequence:
     env:
       ROOT: ${{ context.environment.op.worktree_path }}
       OUTBOX: ${{ context.environment.op.outbox }}
+      CANDIDATE: ${{ inputs.candidate }}
+      BASE: ${{ inputs.base }}
     run: python3 "$ROOT/.c2/recipes/hooks/build/verify.py" service_free
 - id: installer
   op: command_execution
@@ -28,12 +30,15 @@ sequence:
   execution_needs:
     packages:
     - nix:github:NixOS/nixpkgs/e4074f13905f5117d20ad71358596b41694863aa#go_1_26
+    - nix:github:NixOS/nixpkgs/e4074f13905f5117d20ad71358596b41694863aa#postgresql_17
     - nix:github:NixOS/nixpkgs/e7439b6b14ad3cc35d05608ebca9bce01a25f5f8#python3
     - nix:github:NixOS/nixpkgs/e7439b6b14ad3cc35d05608ebca9bce01a25f5f8#git
   inputs:
     env:
       ROOT: ${{ context.environment.op.worktree_path }}
       OUTBOX: ${{ context.environment.op.outbox }}
+      CANDIDATE: ${{ inputs.candidate }}
+      BASE: ${{ inputs.base }}
     run: python3 "$ROOT/.c2/recipes/hooks/build/verify.py" installer
 - id: conformance
   op: command_execution
@@ -47,6 +52,8 @@ sequence:
     env:
       ROOT: ${{ context.environment.op.worktree_path }}
       OUTBOX: ${{ context.environment.op.outbox }}
+      CANDIDATE: ${{ inputs.candidate }}
+      BASE: ${{ inputs.base }}
     run: python3 "$ROOT/.c2/recipes/hooks/build/verify.py" conformance
 - id: runtime
   op: command_execution
@@ -60,6 +67,8 @@ sequence:
     env:
       ROOT: ${{ context.environment.op.worktree_path }}
       OUTBOX: ${{ context.environment.op.outbox }}
+      CANDIDATE: ${{ inputs.candidate }}
+      BASE: ${{ inputs.base }}
     run: python3 "$ROOT/.c2/recipes/hooks/build/verify.py" runtime
 - id: report
   op: command_execution

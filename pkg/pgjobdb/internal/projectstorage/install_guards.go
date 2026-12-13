@@ -65,6 +65,10 @@ func guardEntry(def, expr string) (string, error) {
 }
 
 func InstallGuards(ctx context.Context, tx *sql.Tx, tables []string) error {
+	format, err := schedulerFormat(ctx, tx)
+	if err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, GuardSQL); err != nil {
 		return err
 	}
@@ -78,6 +82,9 @@ func InstallGuards(ctx context.Context, tx *sql.Tx, tables []string) error {
 	// independent raw SQL writer and cascades. Only known plpgsql bodies are patched.
 
 	for name, expr := range entryGuards {
+		if name == "fail_goal" && format >= goalRetirementFormat {
+			continue
+		}
 		rows, err := tx.QueryContext(ctx, `SELECT pg_get_functiondef(p.oid) FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang WHERE p.pronamespace='pgjobdb'::regnamespace AND p.proname=$1 AND l.lanname='plpgsql'`, name)
 		if err != nil {
 			return err

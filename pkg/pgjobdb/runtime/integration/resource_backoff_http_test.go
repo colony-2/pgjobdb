@@ -3,16 +3,12 @@ package integration_test
 import (
 	"bytes"
 	"context"
-	"debug/buildinfo"
 	"encoding/json"
 	"fmt"
 	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -26,43 +22,49 @@ import (
 
 func TestResourceBackoffHTTPPostgres(t *testing.T) {
 	newDSN := conformanceDSNFactory(t)
-	t.Run("H08_pre_eagain_client", func(t *testing.T) {
-		binary := os.Getenv("PGJOBDB_TEST_LEGACY_CLIENT")
-		if binary == "" {
-			binary = filepath.Join(t.TempDir(), "legacy-client")
-			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
-			defer cancel()
-			build := exec.CommandContext(ctx, "go", "build", "-mod=readonly", "-o", binary, ".")
-			build.Dir = filepath.Join("..", "..", "..", "..", "scripts", "testdata", "pgjobdb-legacy-client")
-			build.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=", "GOTOOLCHAIN=local")
-			output, err := build.CombinedOutput()
-			require.NoError(t, err, "build pinned pre-EAGAIN client: %s", output)
-			t.Log("built isolated pre-EAGAIN client")
-		}
-		info, err := buildinfo.ReadFile(binary)
-		require.NoError(t, err)
-		var jobdbVersion string
-		for _, dep := range info.Deps {
-			require.Nil(t, dep.Replace)
-			if dep.Path == "github.com/colony-2/jobdb" {
-				jobdbVersion = dep.Version
-			}
-		}
-		require.Equal(t, "v0.0.94", jobdbVersion)
+	t.Run("goal_free_submission_response", func(t *testing.T) {
 		fixture := resourceFixture(t, newDSN(t))
 		handler, err := remote.NewConsumerServerWithOptions(fixture.Runtime, remote.ServerOptions{
-			LeaseTokenSigningKey: bytes.Repeat([]byte{47}, 32), LeaseTokenAudience: "pg-resource-legacy-client",
+			LeaseTokenSigningKey: bytes.Repeat([]byte{47}, 32), LeaseTokenAudience: "pg-resource-exact-client",
 		})
 		require.NoError(t, err)
-		server := httptest.NewServer(celltest.Handler(handler))
+		responses := make(chan []byte, 2)
+		server := httptest.NewServer(celltest.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPut || !strings.HasSuffix(r.URL.Path, "/jobs/exact-wire") {
+				handler.ServeHTTP(w, r)
+				return
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, r)
+			select {
+			case responses <- bytes.Clone(response.Body.Bytes()):
+			default:
+			}
+			for name, values := range response.Header() {
+				w.Header()[name] = values
+			}
+			w.WriteHeader(response.Code)
+			_, _ = w.Write(response.Body.Bytes())
+		})))
 		t.Cleanup(server.Close)
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, binary)
-		cmd.Env = append(os.Environ(), "PGJOBDB_TEST_SERVER="+server.URL)
-		output, err := cmd.CombinedOutput()
-		t.Logf("JobDB %s:\n%s", jobdbVersion, output)
+		client, err := remote.New(server.URL, server.Client())
 		require.NoError(t, err)
+		ctx := celltest.Context(context.Background())
+		req := jobdb.SubmitJobRequest{Job: jobdb.SubmitJob{TenantId: "c2", Cell: "test", CellRepo: "example.test/test", JobID: "exact-wire", JobType: "work", Data: jobdb.NewTaskDataOrPanic("input")}}
+		_, err = client.CreateCell(ctx, jobdb.CreateCellRequest{TenantID: req.Job.TenantId, Name: req.Job.Cell, Repo: req.Job.CellRepo})
+		require.NoError(t, err)
+		handle, err := client.SubmitJob(ctx, req)
+		require.NoError(t, err)
+		require.Equal(t, jobdb.JobKey{TenantId: "c2", JobId: "exact-wire"}, handle.JobKey)
+		replay, err := client.SubmitJob(ctx, req)
+		require.NoError(t, err)
+		require.Equal(t, handle, replay)
+		require.Len(t, responses, 2)
+		for range 2 {
+			var wire map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(<-responses, &wire))
+			require.NotContains(t, wire, "goalId")
+		}
 	})
 	for _, mode := range []string{"tenant", "project", "delegated"} {
 		t.Run(mode, func(t *testing.T) {

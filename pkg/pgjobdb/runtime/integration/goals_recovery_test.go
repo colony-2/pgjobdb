@@ -10,13 +10,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestPostgresGoalSettlementSurvivesRuntimeReopen(t *testing.T) {
+func TestPostgresExactSettlementSurvivesRuntimeReopen(t *testing.T) {
 	runDatabaseTest(t, func(ctx context.Context, db *sql.DB) {
 		cfg := pgruntime.Config{BlobStoreURI: "blobfs://" + t.TempDir()}
 		r, err := pgruntime.NewSQLDB(ctx, db, cfg)
 		require.NoError(t, err)
 		producer := goalSubmit(t, r, "producer")
-		consumer := goalSubmit(t, r, "consumer", jobdb.Dependency{Target: jobdb.DependencyTarget{GoalID: producer.GoalID}, Condition: jobdb.JobPrereqSuccess})
+		consumer := goalSubmit(t, r, "consumer", jobdb.Dependency{Target: jobdb.DependencyTarget{JobID: producer.JobKey.JobId}, Condition: jobdb.JobPrereqSuccess})
 		goalComplete(t, r, producer, true)
 		key := jobdb.DependencyWaitKey{JobKey: consumer.JobKey, WaitID: "submission"}
 		before, err := r.GetDependencyWait(ctx, key)
@@ -34,6 +34,6 @@ func TestPostgresGoalSettlementSurvivesRuntimeReopen(t *testing.T) {
 		require.Equal(t, producer.JobKey.JobId, after.Dependencies[0].SatisfiedByJobID)
 		lease := goalLease(t, reopened, consumer)
 		require.NotNil(t, lease)
-		require.Equal(t, consumer.GoalID, lease.Job().GoalID)
+		require.Equal(t, consumer.JobKey, lease.Job().JobKey)
 	})
 }

@@ -15,13 +15,13 @@ import (
 
 func TestCompactListFiltersAndReadiness(t *testing.T) {
 	runDatabaseTest(t, func(ctx context.Context, db *sql.DB) {
-		producer := nativeGoalJob(t, ctx, db, "producer")
+		producer := nativeExactJob(t, ctx, db, "producer")
 		for _, id := range []string{"ready", "child", "active", "legacy", "cancelled", "hidden", "archived", "task", "pending", "future", "expired", "crashed"} {
-			nativeGoalJob(t, ctx, db, id)
+			nativeExactJob(t, ctx, db, id)
 		}
 		nativeGoalLease(t, ctx, db, "active")
 		require.NoError(t, pgjobdb.RescheduleUnheldJob(ctx, db, "c2", "legacy", "test", pgjobdb.RescheduleRequest{RouteJobType: "work", WorkKind: pgjobdb.WorkKindJob, WaitFor: []pgjobdb.JobID{"producer"}}))
-		require.NoError(t, pgjobdb.RescheduleUnheldJob(ctx, db, "c2", "pending", "test", pgjobdb.RescheduleRequest{RouteJobType: "work", WorkKind: pgjobdb.WorkKindJob, DependencyWait: nativeGoalWait("pending", producer.GoalID)}))
+		require.NoError(t, pgjobdb.RescheduleUnheldJob(ctx, db, "c2", "pending", "test", pgjobdb.RescheduleRequest{RouteJobType: "work", WorkKind: pgjobdb.WorkKindJob, DependencyWait: nativeExactWait("pending", producer.JobID)}))
 		require.NoError(t, pgjobdb.RescheduleUnheldJob(ctx, db, "c2", "task", "test", pgjobdb.RescheduleRequest{RouteJobType: "routed", WorkKind: pgjobdb.WorkKindTask, Task: &pgjobdb.TaskWork{TaskType: "input", ResumeJobType: "work", InputOrdinal: 1, OutputOrdinal: 2, InputHash: "hash"}}))
 		require.NoError(t, pgjobdb.CompleteUnheldJob(ctx, db, "c2", "archived", "test", pgjobdb.Completion{Status: pgjobdb.CompletionFailedApp, Detail: "diagnostic text"}))
 		require.NoError(t, pgjobdb.CancelJob(ctx, db, pgjobdb.CancelJobRequest{TenantID: "c2", JobID: "cancelled", WorkerID: "test"}))
@@ -50,7 +50,6 @@ func TestCompactListFiltersAndReadiness(t *testing.T) {
 			"metadata-missing": {MetadataPredicates: []pgjobdb.MetadataPredicate{{Path: []string{"missing"}, Values: []json.RawMessage{json.RawMessage(`null`)}}}},
 			"dates":            {CreatedAfter: &before, CreatedBefore: &after},
 			"strict-after":     {CreatedAfter: &created}, "strict-before": {CreatedBefore: &created},
-			"goal":   {GoalIDs: []string{producer.GoalID}},
 			"routes": {AvailableRoutes: []pgjobdb.Route{{JobType: "work"}, {JobType: "routed", TaskType: "input"}}},
 		}
 		for _, status := range []pgjobdb.JobStatus{pgjobdb.JobStatusReady, pgjobdb.JobStatusActive, pgjobdb.JobStatusPendingJobs, pgjobdb.JobStatusCancelled, pgjobdb.JobStatusCompleted, pgjobdb.JobStatusAwaitingFuture, pgjobdb.JobStatusExpired, pgjobdb.JobStatusCrashConcern} {
@@ -111,10 +110,10 @@ func TestCompactListFiltersAndReadiness(t *testing.T) {
 
 func TestCompactListExistingInstallation(t *testing.T) {
 	runDatabaseTest(t, func(ctx context.Context, db *sql.DB) {
-		producer := nativeGoalJob(t, ctx, db, "producer")
-		nativeGoalJob(t, ctx, db, "consumer")
+		producer := nativeExactJob(t, ctx, db, "producer")
+		nativeExactJob(t, ctx, db, "consumer")
 		deadline := time.Now().UTC().Add(time.Hour).Truncate(time.Second).Add(123456789 * time.Nanosecond)
-		wait := nativeGoalWait("precise", producer.GoalID)
+		wait := nativeExactWait("precise", producer.JobID)
 		wait.Deadline = &deadline
 		require.NoError(t, pgjobdb.RescheduleUnheldJob(ctx, db, "c2", "consumer", "test", pgjobdb.RescheduleRequest{RouteJobType: "work", WorkKind: pgjobdb.WorkKindJob, DependencyWait: wait}))
 		// Reinstallation accepts only the current complete cell schema.

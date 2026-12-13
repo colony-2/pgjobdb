@@ -6,18 +6,17 @@ import (
 	"testing"
 
 	"github.com/colony-2/jobdb/pkg/jobdb"
-	"github.com/colony-2/jobdb/pkg/jobdb/runtimetest"
 	"github.com/colony-2/pgjobdb/pkg/pgjobdb"
 	"github.com/stretchr/testify/require"
 )
 
-func selectedNative(t *testing.T, ctx context.Context, db pgjobdb.DB, id, goal string, deps []jobdb.Dependency) (pgjobdb.JobPreparation, pgjobdb.SubmitJobRequest) {
+func preparedExact(t *testing.T, ctx context.Context, db pgjobdb.DB, id string, deps []jobdb.Dependency) (pgjobdb.JobPreparation, pgjobdb.SubmitJobRequest) {
 	t.Helper()
-	prep := pgjobdb.JobPreparation{Key: jobdb.JobKey{TenantId: "c2", JobId: id}, Cell: "test", CellRepo: "example.test/test", SelectedGoalID: goal, Descriptor: "submit " + id, Dependencies: deps}
+	prep := pgjobdb.JobPreparation{Key: jobdb.JobKey{TenantId: "c2", JobId: id}, Cell: "test", CellRepo: "example.test/test", Descriptor: "submit " + id, Dependencies: deps}
 	p, err := pgjobdb.PrepareJob(ctx, db, prep)
 	require.NoError(t, err)
 	require.False(t, p.Published)
-	return prep, pgjobdb.SubmitJobRequest{TenantID: "c2", JobID: pgjobdb.JobID(id), Cell: "test", CellRepo: "example.test/test", Target: p.Target, GoalID: goal, SelectedGoalID: goal, WorkerID: "submit", JobType: "work", Dependencies: deps}
+	return prep, pgjobdb.SubmitJobRequest{TenantID: "c2", JobID: pgjobdb.JobID(id), Cell: "test", CellRepo: "example.test/test", Target: p.Target, WorkerID: "submit", JobType: "work", Dependencies: deps}
 }
 
 func assertNoSelectedScheduler(t *testing.T, ctx context.Context, db pgjobdb.DB, id string) {
@@ -32,12 +31,9 @@ func assertNoSelectedScheduler(t *testing.T, ctx context.Context, db pgjobdb.DB,
 	require.Zero(t, n)
 }
 
-func TestSelectedNativeTransactions(t *testing.T) {
+func TestExactNativeTransactions(t *testing.T) {
 	runDatabaseTest(t, func(ctx context.Context, db *sql.DB) {
-		ctx = runtimetest.PrimaryGoalContext(ctx)
-		source := nativeGoalJob(t, ctx, db, "source")
-		retireNativeMember(t, ctx, db, "source")
-		dependency := nativeGoalJob(t, ctx, db, "dependency")
+		dependency := nativeExactJob(t, ctx, db, "dependency")
 		deps := []jobdb.Dependency{{Target: jobdb.DependencyTarget{JobID: string(dependency.JobID)}, Condition: jobdb.JobPrereqSuccess}}
 		for _, savepoint := range []bool{false, true} {
 			name := "rollback"
@@ -45,7 +41,7 @@ func TestSelectedNativeTransactions(t *testing.T) {
 				name = "savepoint"
 			}
 			t.Run(name, func(t *testing.T) {
-				prep, request := selectedNative(t, ctx, db, name, source.GoalID, deps)
+				prep, request := preparedExact(t, ctx, db, name, deps)
 				tx, err := db.BeginTx(ctx, nil)
 				require.NoError(t, err)
 				defer tx.Rollback()
@@ -70,13 +66,13 @@ func TestSelectedNativeTransactions(t *testing.T) {
 				require.NoError(t, err)
 				p, err = pgjobdb.PrepareJob(ctx, db, prep)
 				require.NoError(t, err)
-				require.NotNil(t, p.Receipt)
+				require.True(t, p.Published)
 				require.NoError(t, pgjobdb.CancelJob(ctx, db, pgjobdb.CancelJobRequest{TenantID: "c2", JobID: pgjobdb.JobID(name), WorkerID: "fixture-drain"}))
 			})
 		}
 		// Publication errors roll back their own savepoint, leaving the caller's
 		// transaction usable and removing partial facts and dependencies.
-		prep, request := selectedNative(t, ctx, db, "cycle", source.GoalID, []jobdb.Dependency{{Target: jobdb.DependencyTarget{GoalID: source.GoalID}, Condition: jobdb.JobPrereqSuccess}})
+		prep, request := preparedExact(t, ctx, db, "cycle", nativeExactWait("submission", "cycle").Dependencies)
 		tx, err := db.BeginTx(ctx, nil)
 		require.NoError(t, err)
 		defer tx.Rollback()

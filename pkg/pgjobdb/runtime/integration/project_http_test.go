@@ -73,9 +73,8 @@ func TestProjectHTTPAdministrationAndReceiptReplay(t *testing.T) {
 			require.NoError(t, err)
 			handle, err := client.SubmitJob(ctx, jobdb.SubmitJobRequest{Job: jobdb.SubmitJob{TenantId: first.Project.ID, Cell: "work", JobID: name, JobType: "work", Data: jobdb.NewTaskDataOrPanic(map[string]any{"tenant_id": "opaque"}), Metadata: json.RawMessage(`{"tenant_id":"opaque","n":90071992547409931234}`)}})
 			require.NoError(t, err)
-			got, err := legacy.GetJob(ctx, handle.JobKey)
+			_, err = legacy.GetJob(ctx, handle.JobKey)
 			require.NoError(t, err)
-			require.Equal(t, handle.GoalID, got.GoalID)
 		}
 	})
 }

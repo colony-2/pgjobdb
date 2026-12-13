@@ -12,16 +12,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestAdministrativeIngressAuthorizesPrimarySelection(t *testing.T) {
+func TestAdministrativeIngressOmitsPrimarySelectionAuthority(t *testing.T) {
 	called := false
 	handler := administrativeCellIngress(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called = true
 		ctx := r.Context()
-		require.True(t, jobdb.HasPrimaryGoalSelectionAuthorizer(ctx))
+		require.False(t, jobdb.HasPrimaryGoalSelectionAuthorizer(ctx))
 		authority, ok := jobdb.CellAuthorityFromContext(ctx)
 		require.True(t, ok)
-		require.True(t, authority.Permissions["goals.select-primary"])
-		require.NoError(t, jobdb.AuthorizePrimaryGoalSelection(ctx, jobdb.GoalKey{TenantId: "c2", GoalID: "goal"}, jobdb.ResolvedCell{CellID: "cell", Cell: "test", CellRepo: "example.test/test"}))
+		require.False(t, authority.Permissions["goals.select-primary"])
+		require.True(t, authority.Permissions["jobs.submit"])
 	}))
 	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil))
 	require.True(t, called)
@@ -46,29 +46,17 @@ func executeRoot(t *testing.T, args ...string) (string, error) {
 
 func TestConsumerGoalsCommandTree(t *testing.T) {
 	t.Setenv("JOBDB_BEARER_TOKEN", "")
-	goals, _, err := newRootCmd().Find([]string{"goals"})
-	require.NoError(t, err)
-	names := []string{}
-	for _, child := range goals.Commands() {
-		names = append(names, child.Name())
-		require.NotContains(t, child.Aliases, "add-candidate")
-	}
-	require.ElementsMatch(t, []string{"get", "list", "candidates", "waits", "fail"}, names)
-	for _, args := range [][]string{{"--help"}, {"goals", "--help"}, {"help", "goals"}, {"goals"}, {"completion", "bash"}, {"completion", "zsh"}, {"completion", "fish"}, {"completion", "powershell"}, {"__complete", "goals", ""}, {"__complete", "goals", "add"}} {
+	for _, args := range [][]string{{"--help"}, {"jobs", "list", "--help"}, {"dependency-waits", "--help"}, {"completion", "bash"}, {"completion", "zsh"}, {"completion", "fish"}, {"completion", "powershell"}, {"__complete", "goa"}} {
 		output, err := executeRoot(t, args...)
 		require.NoError(t, err, "%v: %s", args, output)
 		require.NotContains(t, output, "add-candidate")
-		require.NotContains(t, output, "add candidates")
+		require.NotContains(t, output, "--goal")
+		require.NotContains(t, output, "--target-goal")
 	}
-	for _, name := range names {
-		output, err := executeRoot(t, "goals", name, "--help")
-		require.NoError(t, err)
-		require.Contains(t, output, "--tenant")
-		require.Contains(t, output, "--url")
-	}
-	output, err := executeRoot(t, "goals", "fail", "--help")
+	output, err := executeRoot(t, "--help")
 	require.NoError(t, err)
-	require.Contains(t, output, "--message")
+	require.Contains(t, output, "dependency-waits")
+	require.NotContains(t, output, "\n  goals ")
 }
 
 func TestConsumerGoalsRejectBeforeHTTP(t *testing.T) {
@@ -76,8 +64,10 @@ func TestConsumerGoalsRejectBeforeHTTP(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests.Add(1); w.WriteHeader(500) }))
 	defer server.Close()
 	for _, args := range [][]string{
-		{"goals", "add-candidate", "goal", "job", "--tenant", "c2", "--url", server.URL},
-		{"goals", "unknown", "--tenant", "c2", "--url", server.URL},
+		{"goals", "add-candidate", "goal", "job"},
+		{"goals", "get", "goal"},
+		{"goals", "fail", "goal"},
+		{"goals", "list"},
 	} {
 		output, err := executeRoot(t, args...)
 		require.ErrorContains(t, err, "unknown command")
@@ -85,17 +75,11 @@ func TestConsumerGoalsRejectBeforeHTTP(t *testing.T) {
 		require.Zero(t, requests.Load())
 	}
 	for _, args := range [][]string{
-		{"goals", "get"}, {"goals", "get", "one", "two"}, {"goals", "get", "goal", "--url", server.URL},
-		{"goals", "list", "extra", "--tenant", "c2", "--url", server.URL},
-		{"goals", "candidates", "--tenant", "c2", "--url", server.URL},
-		{"goals", "waits", "extra", "--tenant", "c2", "--url", server.URL},
-		{"goals", "fail", "--tenant", "c2", "--url", server.URL},
-		{"goals", "get", "goal", "--tenant", "c2", "--url", "file:///tmp/runtime"},
-		{"goals", "list", "--tenant", "c2", "--url", server.URL, "--created-after", "invalid"},
-		{"goals", "waits", "--tenant", "c2", "--url", server.URL, "--target-job", "a", "--target-goal", "g"},
+		{"jobs", "list", "--tenant", "c2", "--url", server.URL, "--goal", "g"},
+		{"dependency-waits", "list", "--tenant", "c2", "--url", server.URL, "--target-goal", "g"},
 	} {
 		_, err := executeRoot(t, args...)
-		require.Error(t, err, "%v", args)
+		require.ErrorContains(t, err, "unknown flag", "%v", args)
 		require.Zero(t, requests.Load(), "%v", args)
 	}
 }

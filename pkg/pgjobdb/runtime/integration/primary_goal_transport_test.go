@@ -68,7 +68,7 @@ func TestPostgresSelectedTransportRefusesUnsafeRoutes(t *testing.T) {
 			defer server.Close()
 			remote, err := remoteruntime.New(server.URL, server.Client())
 			require.NoError(t, err)
-			req := jobdb.SubmitJobRequest{Job: jobdb.SubmitJob{TenantId: "XkR2hrh4sCknNJ1wPsH6jXZT0Fm", JobID: mode, GoalID: source.GoalID, Cell: source.Cell, CellRepo: source.CellRepo, JobType: "work", Data: jobdb.NewTaskDataOrPanic(nil)}}
+			req := jobdb.SubmitJobRequest{Job: jobdb.SubmitJob{TenantId: "XkR2hrh4sCknNJ1wPsH6jXZT0Fm", JobID: mode, GoalID: "retired", Cell: source.Cell, CellRepo: source.CellRepo, JobType: "work", Data: jobdb.NewTaskDataOrPanic(nil)}}
 			_, err = remote.SubmitJob(ctx, req)
 			require.ErrorIs(t, err, jobdb.ErrPrimaryGoalSelectionUnsupported)
 			require.Zero(t, ordinary.Load())
@@ -82,7 +82,5 @@ func TestPostgresSelectedTransportRefusesUnsafeRoutes(t *testing.T) {
 	jobs, err := rt.ListJobs(ctx, jobdb.ListJobsRequest{TenantIds: []string{"XkR2hrh4sCknNJ1wPsH6jXZT0Fm"}})
 	require.NoError(t, err)
 	require.Len(t, jobs.Jobs, 1)
-	goals, err := rt.ListGoals(ctx, jobdb.ListGoalsRequest{TenantId: "XkR2hrh4sCknNJ1wPsH6jXZT0Fm"})
-	require.NoError(t, err)
-	require.Len(t, goals.Goals, 1)
+
 }

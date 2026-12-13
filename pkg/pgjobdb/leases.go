@@ -134,7 +134,7 @@ func leaseSeconds(duration time.Duration) (int, error) {
 func scanJobLease(row rowScanner, worker WorkerID) (*JobLease, error) {
 	var lease JobLease
 	var tenant, job, jobType, route, workKind string
-	var taskType, resumeType, inputHash, schemaHash sql.NullString
+	var taskType, resumeType, inputHash, schemaHash, historicalGoalID sql.NullString
 	var inputOrdinal, outputOrdinal sql.NullInt64
 	var policy, payload, cell, resume []byte
 	var credit int64
@@ -142,7 +142,7 @@ func scanJobLease(row rowScanner, worker WorkerID) (*JobLease, error) {
 		&jobType, &route, &workKind, &taskType, &resumeType,
 		&inputOrdinal, &outputOrdinal, &inputHash, &policy, &payload,
 		&lease.ClientPayloadRevision,
-		&schemaHash, &lease.GoalID, &cell, &credit, &resume); err != nil {
+		&schemaHash, &historicalGoalID, &cell, &credit, &resume); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal(cell, &lease.Cell); err != nil {
@@ -159,6 +159,7 @@ func scanJobLease(row rowScanner, worker WorkerID) (*JobLease, error) {
 	lease.JobType, lease.RouteJobType, lease.WorkKind = JobType(jobType), JobType(route), WorkKind(workKind)
 	lease.ExpiresAt = lease.ExpiresAt.UTC()
 	lease.SchemaHash = schemaHash.String
+	lease.GoalID = historicalGoalID.String
 	lease.ClientPayload = append(json.RawMessage(nil), payload...)
 	if err := json.Unmarshal(policy, &lease.RunPolicy); err != nil {
 		return nil, fmt.Errorf("pgjobdb: decode run policy: %w", err)

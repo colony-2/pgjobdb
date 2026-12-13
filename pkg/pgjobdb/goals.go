@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/colony-2/jobdb/pkg/jobdb/runtime/cellstate"
 	"strings"
 
 	"github.com/colony-2/jobdb/pkg/jobdb"
@@ -102,10 +101,6 @@ func goalQuery[T any](ctx context.Context, db DB, query string, args ...any) (ou
 			u := v.Deadline.UTC()
 			v.Deadline = &u
 		}
-		normalizeFailure(v.Failure)
-		for i := range v.Dependencies {
-			normalizeFailure(v.Dependencies[i].Failure)
-		}
 	}
 	return
 }
@@ -135,32 +130,14 @@ func prepareJob(ctx context.Context, db DB, req JobPreparation) (PreparedJob, er
 	return goalQuery[PreparedJob](ctx, db, query, args...)
 }
 
-// GetGoal returns the durable goal outcome.
-func GetGoal(ctx context.Context, db DB, key jobdb.GoalKey) (jobdb.GoalInfo, error) {
-	if err := key.Validate(); err != nil {
-		return jobdb.GoalInfo{}, err
-	}
-	return goalQuery[jobdb.GoalInfo](ctx, db, `SELECT pgjobdb.goal_info($1,$2)`, key.TenantId, key.GoalID)
+// GetGoal returns an unsupported error without reading retained evidence.
+func GetGoal(context.Context, DB, jobdb.GoalKey) (jobdb.GoalInfo, error) {
+	return jobdb.GoalInfo{}, jobdb.ErrJobGoalSemanticsUnsupported
 }
 
-// FailGoal freezes a failure snapshot without cancelling candidates.
-func FailGoal(ctx context.Context, db DB, req jobdb.FailGoalRequest) (jobdb.GoalInfo, error) {
-	if err := req.Validate(); err != nil {
-		return jobdb.GoalInfo{}, err
-	}
-	var out jobdb.GoalInfo
-	err := cellTx(ctx, db, req.GoalKey.TenantId, func(tx *sql.Tx, _ *cellstate.State) error {
-		g, err := GetGoal(ctx, tx, req.GoalKey)
-		if err != nil {
-			return err
-		}
-		if err = jobdb.AuthorizeCell(ctx, req.GoalKey.TenantId, g.CellID, "jobs.submit"); err != nil {
-			return err
-		}
-		out, err = goalQuery[jobdb.GoalInfo](ctx, tx, `SELECT pgjobdb.fail_goal($1,$2,$3)`, req.GoalKey.TenantId, req.GoalKey.GoalID, req.Message)
-		return err
-	})
-	return out, err
+// FailGoal returns an unsupported error without accessing the database.
+func FailGoal(context.Context, DB, jobdb.FailGoalRequest) (jobdb.GoalInfo, error) {
+	return jobdb.GoalInfo{}, jobdb.ErrJobGoalSemanticsUnsupported
 }
 
 // GetDependencyWait reads retained bindings and projects expired deadlines without writes.
@@ -171,5 +148,20 @@ func GetDependencyWait(ctx context.Context, db DB, key jobdb.DependencyWaitKey) 
 	if key.WaitID == "" {
 		return jobdb.DependencyWaitInfo{}, jobdb.ErrInvalidDependency
 	}
-	return goalQuery[jobdb.DependencyWaitInfo](ctx, db, `SELECT pgjobdb.dependency_wait_info($1,$2,$3)`, key.JobKey.TenantId, key.JobKey.JobId, key.WaitID)
+	if err := jobdb.AuthorizeDependencyRead(ctx, key.JobKey); err != nil {
+		return jobdb.DependencyWaitInfo{}, err
+	}
+	if err := validateDB(ctx, db); err != nil {
+		return jobdb.DependencyWaitInfo{}, err
+	}
+	var raw []byte
+	err := db.QueryRowContext(ctx, `SELECT pgjobdb.dependency_wait_info($1,$2,$3)
+	 FROM pgjobdb.job_facts WHERE tenant_id=$1 AND job_id=$2 AND hidden_at IS NULL`, key.JobKey.TenantId, key.JobKey.JobId, key.WaitID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return jobdb.DependencyWaitInfo{}, jobdb.ErrJobNotFound
+	}
+	if err != nil {
+		return jobdb.DependencyWaitInfo{}, goalError(err)
+	}
+	return exactWaitProjection(ctx, raw)
 }

@@ -163,6 +163,9 @@ func VerifyTargetGuards(ctx context.Context, q Queryer, format int) error {
 		}
 	}
 	for name := range entryGuards {
+		if name == "fail_goal" && format >= goalRetirementFormat {
+			continue
+		}
 		rows, err := q.QueryContext(ctx, `SELECT prosrc FROM pg_proc WHERE pronamespace='pgjobdb'::regnamespace AND proname=$1`, name)
 		if err != nil {
 			return err

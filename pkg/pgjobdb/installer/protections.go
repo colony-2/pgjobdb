@@ -18,6 +18,9 @@ import (
 //go:embed protections.json
 var protectionContracts []byte
 
+//go:embed format18_protections.json
+var retirementProtections []byte
+
 // Use qualified deparsing, independent of the caller's search_path. PostgreSQL
 // supplies canonical expressions including casts, collations and predicates.
 const protectionCatalog = `
@@ -26,7 +29,7 @@ SELECT jsonb_object_agg(key, value) FROM (
    jsonb_build_array(pg_get_constraintdef(c.oid),c.convalidated,c.condeferrable,c.condeferred,c.connoinherit) AS value
  FROM pg_constraint c JOIN pg_class r ON r.oid=c.conrelid
  JOIN pg_namespace n ON n.oid=r.relnamespace WHERE n.nspname='pgjobdb'
- AND c.conname IN ('retained_goal_shape','job_facts_tenant_id_goal_id_fkey','active_goal_fk','archive_goal_fk','candidate_job_fk')
+ AND c.conname IN ('retained_goal_shape','job_facts_tenant_id_goal_id_fkey','active_goal_fk','archive_goal_fk','candidate_job_fk','restart_source_fk','restart_source_distinct','exact_dependency_target')
  UNION ALL
  SELECT 'index/'||r.relname, jsonb_build_array(pg_get_indexdef(r.oid),i.indisunique,i.indisvalid,i.indisready,i.indislive)
  FROM pg_index i JOIN pg_class r ON r.oid=i.indexrelid JOIN pg_namespace n ON n.oid=r.relnamespace
@@ -35,11 +38,11 @@ SELECT jsonb_object_agg(key, value) FROM (
  SELECT 'trigger/'||r.relname||'/'||t.tgname,
    jsonb_build_array(pg_get_triggerdef(t.oid),t.tgenabled,t.tgisinternal)
  FROM pg_trigger t JOIN pg_class r ON r.oid=t.tgrelid JOIN pg_namespace n ON n.oid=r.relnamespace
- WHERE n.nspname='pgjobdb' AND t.tgname IN ('immutable_goal_id','immutable_retained_goal','check_active_goal','archive_goal_identity','terminal_goals')
+ WHERE n.nspname='pgjobdb' AND t.tgname IN ('immutable_goal_id','immutable_retained_goal','check_active_goal','archive_goal_identity','terminal_goals','immutable_restart_source')
  UNION ALL
  SELECT 'function/'||p.proname, to_jsonb(pg_get_functiondef(p.oid))
  FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='pgjobdb'
- AND p.pronargs=0 AND p.proname IN ('_immutable_goal_id','_immutable_retained_goal','_check_active_goal','_archive_goal_identity','_terminal_goals')
+ AND p.pronargs=0 AND p.proname IN ('_immutable_goal_id','_immutable_retained_goal','_check_active_goal','_archive_goal_identity','_terminal_goals','_immutable_restart_source')
  UNION ALL
  SELECT 'view/jobs_with_status', to_jsonb(encode(sha256(convert_to(pg_get_viewdef(r.oid,false),'UTF8')),'hex'))
  FROM pg_class r JOIN pg_namespace n ON n.oid=r.relnamespace
@@ -67,6 +70,11 @@ func validateProtections(ctx context.Context, tx *sql.Tx, version int) error {
 		key = "retained"
 	}
 	expected := contracts[key]
+	if version == FormatVersion {
+		if err := json.Unmarshal(retirementProtections, &expected); err != nil {
+			return fmt.Errorf("pgjobdb: invalid job-only protection contract: %w", err)
+		}
+	}
 	if len(expected) == 0 {
 		return fmt.Errorf("pgjobdb: missing protection contract for format %d", version)
 	}

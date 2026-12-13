@@ -102,7 +102,7 @@ func (f *availabilityFixture) submitter(route string) func(context.Context, jobd
 				return jobdb.JobHandle{}, err
 			}
 			j, err := pgjobdb.GetJob(ctx, f.db, pgjobdb.TenantID(r.Job.TenantId), pgjobdb.JobID(r.Job.JobID))
-			return jobdb.JobHandle{JobKey: jobdb.JobKey{TenantId: r.Job.TenantId, JobId: r.Job.JobID}, GoalID: j.GoalID, Cell: j.Cell, CellID: j.CellID, CellRepo: j.CellRepo}, err
+			return jobdb.JobHandle{JobKey: jobdb.JobKey{TenantId: r.Job.TenantId, JobId: r.Job.JobID}, Cell: j.Cell, CellID: j.CellID, CellRepo: j.CellRepo}, err
 		}
 	case "direct-explicit", "direct-generated":
 		return func(ctx context.Context, r jobdb.SubmitJobRequest) (jobdb.JobHandle, error) {
@@ -117,17 +117,6 @@ func (f *availabilityFixture) submitter(route string) func(context.Context, jobd
 				r.Job.JobID = ""
 			}
 			return f.client.SubmitJob(ctx, r)
-		}
-	case "selected-direct", "selected-http":
-		source, err := f.backend.SubmitJob(f.ctx, availabilityRequest("selected-source", nil))
-		require.NoError(t, err)
-		retireNativeMember(t, f.ctx, f.db, source.JobKey.JobId)
-		return func(ctx context.Context, r jobdb.SubmitJobRequest) (jobdb.JobHandle, error) {
-			r.Job.GoalID = source.GoalID
-			if route == "selected-http" {
-				return f.client.SubmitJob(ctx, r)
-			}
-			return f.backend.SubmitJob(ctx, r)
 		}
 	case "native-parent", "http-parent", "imported-submit-only":
 		ownerReq := availabilityRequest("owner", nil)
@@ -171,10 +160,6 @@ func (f *availabilityFixture) submitter(route string) func(context.Context, jobd
 			_, err = lease.SubmitJob(context.Background(), forbidden)
 			require.ErrorIs(t, err, jobdb.ErrLeasePermissionDenied)
 		}
-		selected := availabilityRequest("unsupported", nil)
-		selected.Job.GoalID = owner.GoalID
-		_, err = lease.SubmitJob(f.ctx, selected)
-		require.ErrorIs(t, err, jobdb.ErrPrimaryGoalSelectionUnsupported)
 		return lease.SubmitJob
 	default:
 		t.Fatalf("unknown route %s", route)
@@ -182,7 +167,7 @@ func (f *availabilityFixture) submitter(route string) func(context.Context, jobd
 	}
 }
 
-var availabilityRoutes = []string{"native", "direct-explicit", "direct-generated", "http-put", "http-post", "selected-direct", "selected-http", "native-parent", "http-parent", "imported-submit-only"}
+var availabilityRoutes = []string{"native", "direct-explicit", "direct-generated", "http-put", "http-post", "native-parent", "http-parent", "imported-submit-only"}
 
 func (f *availabilityFixture) noPublication(id string) {
 	f.t.Helper()
@@ -210,12 +195,12 @@ func TestSubmissionAvailabilityPublicationRoutes(t *testing.T) {
 				req := availabilityRequest(id, &bad)
 				req.Job.Dependencies = []jobdb.Dependency{{Target: jobdb.DependencyTarget{JobID: producer.JobKey.JobId}, Condition: jobdb.JobPrereqSuccess}}
 				var before string
-				require.NoError(t, f.db.QueryRowContext(f.ctx, `SELECT jsonb_build_array((SELECT count(*) FROM pgjobdb.job_facts),(SELECT count(*) FROM pgjobdb.retained_goal_projection),(SELECT count(*) FROM pgjobdb.dependency_waits),(SELECT count(*) FROM pgjobdb.job_preparations WHERE published OR receipt IS NOT NULL))::text`).Scan(&before))
+				require.NoError(t, f.db.QueryRowContext(f.ctx, `SELECT jsonb_build_array((SELECT count(*) FROM pgjobdb.job_facts),(SELECT count(*) FROM pgjobdb.dependency_waits),(SELECT count(*) FROM pgjobdb.job_preparations WHERE published OR receipt IS NOT NULL))::text`).Scan(&before))
 				_, err = submit(f.ctx, req)
 				require.Error(t, err)
 				f.noPublication(id)
 				var after string
-				require.NoError(t, f.db.QueryRowContext(f.ctx, `SELECT jsonb_build_array((SELECT count(*) FROM pgjobdb.job_facts),(SELECT count(*) FROM pgjobdb.retained_goal_projection),(SELECT count(*) FROM pgjobdb.dependency_waits),(SELECT count(*) FROM pgjobdb.job_preparations WHERE published OR receipt IS NOT NULL))::text`).Scan(&after))
+				require.NoError(t, f.db.QueryRowContext(f.ctx, `SELECT jsonb_build_array((SELECT count(*) FROM pgjobdb.job_facts),(SELECT count(*) FROM pgjobdb.dependency_waits),(SELECT count(*) FROM pgjobdb.job_preparations WHERE published OR receipt IS NOT NULL))::text`).Scan(&after))
 				require.Equal(t, before, after)
 				good := time.Date(2300, 1, 1, 0, 0, 0, 123456789, time.UTC)
 				req.Job.AvailableAt = &good
@@ -226,9 +211,6 @@ func TestSubmissionAvailabilityPublicationRoutes(t *testing.T) {
 					var descriptor string
 					require.NoError(t, f.db.QueryRowContext(f.ctx, `SELECT descriptor FROM pgjobdb.job_preparations WHERE job_id=$1`, h.JobKey.JobId).Scan(&descriptor))
 					require.Contains(t, descriptor, "2300-01-01T00:00:00.123456789Z")
-				}
-				if strings.HasPrefix(route, "selected-") {
-					require.NoError(t, pgjobdb.CancelJob(f.ctx, f.db, pgjobdb.CancelJobRequest{TenantID: "c2", JobID: pgjobdb.JobID(h.JobKey.JobId), WorkerID: "fixture-drain"}))
 				}
 			}
 			if strings.HasPrefix(route, "http-") {
@@ -298,7 +280,7 @@ func (f *availabilityFixture) stageNative(ctx context.Context, req jobdb.SubmitJ
 	require.NoError(f.t, err)
 	_, err = core.SubmitJob(ctx, req)
 	require.ErrorIs(f.t, err, jobdb.ErrExecutionLeaseLost)
-	native.GoalID = staged.GoalID
+	native.JobID = pgjobdb.JobID(staged.JobKey.JobId)
 	native.Target = staged.Cell
 	native.AppMetadata = staged.AppMetadata
 	native.ClientPayloadUpdate = &pgjobdb.ClientPayloadUpdate{Mode: "reset", Value: staged.ClientPayload}

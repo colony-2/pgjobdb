@@ -66,6 +66,17 @@ func validateLeaseActivity(ctx context.Context, tx *sql.Tx, format int) error {
 			return err
 		}
 	}
+	if format == FormatVersion {
+		retirement := pgsql.RetirementSQL
+		if guarded {
+			var err error
+			retirement, err = projectstorage.GuardSchedulerSQL(retirement)
+			if err != nil {
+				return err
+			}
+		}
+		program += "\n" + retirement
+	}
 	expected := make(map[string][]string)
 	for _, definition := range projectstorage.EntryDefinition.FindAllStringSubmatch(program, -1) {
 		expected[definition[1]] = definition

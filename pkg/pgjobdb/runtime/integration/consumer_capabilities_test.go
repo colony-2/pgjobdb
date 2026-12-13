@@ -64,30 +64,25 @@ func TestConsumerCapabilities(t *testing.T) {
 			got, err := consumer.(jobdb.JobSchemaRegistry).GetJobSchema(ctx, jobdb.JobSchemaKey{TenantId: "c2", SchemaHash: schema.SchemaHash})
 			require.NoError(t, err)
 			require.Equal(t, schema, got)
-			submit := func(id, goal string, deps ...jobdb.Dependency) jobdb.JobHandle {
+			submit := func(id string, deps ...jobdb.Dependency) jobdb.JobHandle {
 				t.Helper()
-				h, e := celltest.Submit(consumer, ctx, jobdb.SubmitJobRequest{Job: jobdb.SubmitJob{TenantId: "c2", Cell: "test", CellRepo: "example.test/test", JobID: id, GoalID: goal, JobType: "work", Data: jobdb.NewTaskDataOrPanic("payload"), Schema: &jobdb.JobSchemaSelector{Hash: schema.SchemaHash}, Dependencies: deps}})
+				h, e := celltest.Submit(consumer, ctx, jobdb.SubmitJobRequest{Job: jobdb.SubmitJob{TenantId: "c2", Cell: "test", CellRepo: "example.test/test", JobID: id, JobType: "work", Data: jobdb.NewTaskDataOrPanic("payload"), Schema: &jobdb.JobSchemaSelector{Hash: schema.SchemaHash}, Dependencies: deps}})
 				require.NoError(t, e)
 				return h
 			}
-			a := submit("source", "")
-			origin := submit("selection-origin", "")
-			goalComplete(t, consumer, origin, false)
-			selected := submit("selected", origin.GoalID)
+			a := submit("source")
+			selected := submit("separate")
 			require.NotEmpty(t, a.CellID)
 			require.Equal(t, a.CellID, selected.CellID)
 			require.Equal(t, a.CellRepo, selected.CellRepo)
-			dependent := submit("dependent", "", jobdb.Dependency{Target: jobdb.DependencyTarget{GoalID: a.GoalID}, Condition: jobdb.JobPrereqSuccess})
+			dependent := submit("dependent", jobdb.Dependency{Target: jobdb.DependencyTarget{JobID: a.JobKey.JobId}, Condition: jobdb.JobPrereqSuccess})
 			info, err := consumer.GetJob(ctx, dependent.JobKey)
 			require.NoError(t, err)
-			require.Equal(t, dependent.GoalID, info.GoalID)
-			require.Empty(t, info.OtherGoalIDs)
 			require.Equal(t, dependent.JobKey, info.BlockingWait.JobKey)
 			listed, err := consumer.ListJobs(ctx, jobdb.ListJobsRequest{TenantIds: []string{"c2"}, JobKeys: []jobdb.JobKey{selected.JobKey}})
 			require.NoError(t, err)
 			require.Len(t, listed.Jobs, 1)
 			require.Equal(t, selected.JobKey, listed.Jobs[0].JobKey)
-			require.Equal(t, origin.GoalID, listed.Jobs[0].GoalID)
 			lease, err := consumer.GetJobLease(ctx, jobdb.GetJobLeaseRequest{JobKey: a.JobKey, WorkerID: "worker", Routes: []jobdb.Route{{JobType: "work"}}, LeaseDuration: time.Minute})
 			require.NoError(t, err)
 			require.NotNil(t, lease)
@@ -132,13 +127,11 @@ func TestConsumerCapabilities(t *testing.T) {
 			child, err := renewed.SubmitJob(ctx, jobdb.SubmitJobRequest{Job: jobdb.SubmitJob{TenantId: "c2", Cell: "test", CellRepo: "example.test/test", JobID: "child", JobType: "work", Data: jobdb.NewTaskDataOrPanic(nil)}})
 			require.NoError(t, err)
 			require.Equal(t, "c2", child.JobKey.TenantId)
-			require.NotEmpty(t, child.GoalID)
 			require.Equal(t, a.CellID, child.CellID)
 			group := jobdb.StartOrAppendJobRequest{Job: jobdb.StartOrAppendJob{AppendKey: "group", Append: json.RawMessage(`1`), Job: jobdb.SubmitJob{TenantId: "c2", Cell: "test", CellRepo: "example.test/test", JobType: "work", Data: jobdb.NewTaskDataOrPanic(nil)}}}
 			grouped, err := renewed.StartOrAppendJob(ctx, group)
 			require.NoError(t, err)
 			require.Equal(t, "c2", grouped.JobKey.TenantId)
-			require.NotEmpty(t, grouped.GoalID)
 			repeated, err := renewed.StartOrAppendJob(ctx, group)
 			require.NoError(t, err)
 			require.Equal(t, grouped, repeated)
@@ -150,9 +143,11 @@ func TestConsumerCapabilities(t *testing.T) {
 			require.NotNil(t, again)
 			chapter := jobdb.Chapter{Ordinal: 1, TaskType: "work", CreatedAt: time.Now().UTC(), Body: jobdb.JobAttemptOutcomeChapter{Outcome: jobdb.AppErrorOutcome{Error: jobdb.AppErrorPayload{Message: "ordinary failure"}}}}
 			require.NoError(t, again.Complete(ctx, jobdb.CompleteExecutionRequest{Status: "failed_app", Chapter: &chapter}))
-			restart, err := consumer.SubmitRestartJob(ctx, jobdb.SubmitRestartJobRequest{RequestID: "restart", Job: jobdb.SubmitRestartJob{PriorJobKey: a.JobKey, Cell: "test", ShareGoal: true}})
+			restart, err := consumer.SubmitRestartJob(ctx, jobdb.SubmitRestartJobRequest{RequestID: "restart", Job: jobdb.SubmitRestartJob{PriorJobKey: a.JobKey, Cell: "test"}})
 			require.NoError(t, err)
-			require.Equal(t, a.GoalID, restart.GoalID)
+			detail, err := consumer.GetJob(jobdb.WithJobReadAuthorizer(ctx, func(context.Context, jobdb.JobKey) error { return nil }), restart.JobKey)
+			require.NoError(t, err)
+			require.Equal(t, restart.CellID, detail.CellID)
 			require.Equal(t, a.CellID, restart.CellID)
 			// A live child can also submit a restart through the transported port.
 			childLease, err := consumer.GetJobLease(ctx, jobdb.GetJobLeaseRequest{JobKey: child.JobKey, WorkerID: "child-worker", Routes: []jobdb.Route{{JobType: "work"}}})
@@ -161,11 +156,10 @@ func TestConsumerCapabilities(t *testing.T) {
 			childRestart, err := childLease.SubmitRestartJob(ctx, jobdb.SubmitRestartJobRequest{Job: jobdb.SubmitRestartJob{PriorJobKey: a.JobKey, Cell: "test"}})
 			require.NoError(t, err)
 			require.Equal(t, "c2", childRestart.JobKey.TenantId)
-			require.NotEqual(t, a.GoalID, childRestart.GoalID)
+			require.NotEqual(t, a.JobKey, childRestart.JobKey)
 			history, err := jobdb.GetJobRun(ctx, struct{ jobdb.JobRunReader }{consumer}, jobdb.GetJobRunRequest{JobKey: restart.JobKey, IncludeInputs: true})
 			require.NoError(t, err)
 			require.Equal(t, restart.JobKey, history.Job.JobKey)
-			require.Equal(t, a.GoalID, history.Job.GoalID)
 			deleted, err := consumer.(jobdb.JobDeletionRuntime).DeleteJobs(ctx, jobdb.DeleteJobsRequest{TenantID: "c2", JobIDs: []string{child.JobKey.JobId}})
 			require.NoError(t, err)
 			require.EqualValues(t, 1, deleted.DeletedCount)
@@ -173,7 +167,7 @@ func TestConsumerCapabilities(t *testing.T) {
 			require.ErrorIs(t, err, jobdb.ErrExecutionLeaseLost)
 			hidden, err := jobdb.GetJobRun(ctx, struct{ jobdb.JobRunReader }{consumer}, jobdb.GetJobRunRequest{JobKey: child.JobKey})
 			require.NoError(t, err)
-			require.Equal(t, child.GoalID, hidden.Job.GoalID)
+			require.Equal(t, child.JobKey, hidden.Job.JobKey)
 		})
 	}
 }
@@ -189,8 +183,7 @@ func TestConsumerReadOnlyHistory(t *testing.T) {
 		run, err := jobdb.GetJobRun(ctx, reader, jobdb.GetJobRunRequest{JobKey: h.JobKey, IncludeInputs: true, IncludeOutputs: true})
 		require.NoError(t, err)
 		require.Equal(t, h.JobKey, run.Job.JobKey)
-		require.Equal(t, h.GoalID, run.Job.GoalID)
-		require.Empty(t, run.Job.OtherGoalIDs)
+		require.Equal(t, h.JobKey, run.Job.JobKey)
 		require.NotNil(t, run.Start.Input)
 		_, err = jobdb.GetJobRun(ctx, reader, jobdb.GetJobRunRequest{JobKey: jobdb.JobKey{TenantId: "TqtggXyN1eGriOdDqH0R8ApQbbb", JobId: "reader"}})
 		require.ErrorIs(t, err, jobdb.ErrJobNotFound)
@@ -216,10 +209,10 @@ func TestConsumerNamespacedAuthority(t *testing.T) {
 				name, tenant       string
 				permissions, cells map[string]bool
 			}{
-				{"allowed", physicalTenant, map[string]bool{"jobs.submit": true, "goals.get": true, "goals.select-primary": true}, nil},
-				{"no-selection", physicalTenant, map[string]bool{"jobs.submit": true, "goals.get": true}, nil},
-				{"wrong-tenant", "identity-other", map[string]bool{"jobs.submit": true, "goals.get": true, "goals.select-primary": true}, nil},
-				{"wrong-cell", physicalTenant, map[string]bool{"jobs.submit": true, "goals.get": true, "goals.select-primary": true}, map[string]bool{"other-cell": true}},
+				{"allowed", physicalTenant, map[string]bool{"jobs.submit": true, "jobs.get": true}, nil},
+				{"no-submit", physicalTenant, map[string]bool{"jobs.get": true}, nil},
+				{"wrong-tenant", "identity-other", map[string]bool{"jobs.submit": true, "jobs.get": true}, nil},
+				{"wrong-cell", physicalTenant, map[string]bool{"jobs.submit": true, "jobs.get": true}, map[string]bool{"other-cell": true}},
 			} {
 				t.Run(policy.name, func(t *testing.T) {
 					tenant := policy.tenant
@@ -245,19 +238,19 @@ func TestConsumerNamespacedAuthority(t *testing.T) {
 						require.NoError(t, e)
 						consumer = jobdbtest.NewProjectClient(client, rt, "identity-")
 					}
-					before, e := rt.GetGoal(admin, jobdb.GoalKey{TenantId: physicalTenant, GoalID: source.GoalID})
+					before, e := rt.GetJob(admin, source.JobKey)
 					require.NoError(t, e)
-					h, e := consumer.SubmitJob(ctx, jobdb.SubmitJobRequest{Job: jobdb.SubmitJob{TenantId: "c2", JobID: policy.name, GoalID: source.GoalID, Cell: source.Cell, CellRepo: source.CellRepo, JobType: "work", Data: jobdb.NewTaskDataOrPanic(nil)}})
+					h, e := consumer.SubmitJob(ctx, jobdb.SubmitJobRequest{Job: jobdb.SubmitJob{TenantId: "c2", JobID: policy.name, Cell: source.Cell, CellRepo: source.CellRepo, JobType: "work", Data: jobdb.NewTaskDataOrPanic(nil)}})
 					if policy.name == "allowed" {
 						require.NoError(t, e)
 						require.Equal(t, "c2", h.JobKey.TenantId)
-						require.Equal(t, source.GoalID, h.GoalID)
+						require.Equal(t, policy.name, h.JobKey.JobId)
 						return
 					}
 					require.Error(t, e)
 					_, e = rt.GetJob(admin, jobdb.JobKey{TenantId: physicalTenant, JobId: policy.name})
 					require.ErrorIs(t, e, jobdb.ErrJobNotFound)
-					after, e := rt.GetGoal(admin, jobdb.GoalKey{TenantId: physicalTenant, GoalID: source.GoalID})
+					after, e := rt.GetJob(admin, source.JobKey)
 					require.NoError(t, e)
 					require.Equal(t, before, after)
 				})

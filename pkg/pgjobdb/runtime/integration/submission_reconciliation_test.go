@@ -20,9 +20,6 @@ import (
 func TestSubmissionAvailabilityStagedHistoryAndLostResponse(t *testing.T) {
 	newDSN := conformanceDSNFactory(t)
 	f := newAvailabilityFixture(t, newDSN(t))
-	source, err := f.backend.SubmitJob(f.ctx, availabilityRequest("source", nil))
-	require.NoError(t, err)
-	retireNativeMember(t, f.ctx, f.db, source.JobKey.JobId)
 	chapters, err := chapterpostgres.NewSQLDB(f.ctx, f.db, chapterpostgres.Config{Projects: projectfixture.Control(f.db), BlobStoreURI: f.cfg.BlobStoreURI, MaxInlineArtifactBytes: 1})
 	require.NoError(t, err)
 	defer chapters.Close(f.ctx)
@@ -37,7 +34,6 @@ func TestSubmissionAvailabilityStagedHistoryAndLostResponse(t *testing.T) {
 	at := time.Date(2300, 1, 1, 0, 0, 0, 123456789, time.UTC)
 	request := func(id string) jobdb.SubmitJobRequest {
 		r := availabilityRequest(id, &at)
-		r.Job.GoalID = source.GoalID
 		r.Job.Data = jobdb.NewTaskDataOrPanic("retained", jobdb.NewArtifactFromBytes("input.txt", []byte("retained submission artifact")))
 		return r
 	}

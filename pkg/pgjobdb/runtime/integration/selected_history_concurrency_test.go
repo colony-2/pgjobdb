@@ -20,7 +20,7 @@ import (
 // equivalent writer must wait for complete history rather than treating the
 // visible story identity as a complete initial chapter. Two independent runtime
 // connections exercise the same window as the public selection conformance.
-func TestRetainedGoalConcurrentInitialHistory(t *testing.T) {
+func TestConcurrentExactInitialHistory(t *testing.T) {
 	runDatabaseTest(t, func(ctx context.Context, db *sql.DB) {
 		ctx, cancel := context.WithTimeout(runtimetest.PrimaryGoalContext(ctx), 20*time.Second)
 		defer cancel()
@@ -56,7 +56,7 @@ func TestRetainedGoalConcurrentInitialHistory(t *testing.T) {
 		defer barrier.Rollback()
 		_, err = barrier.ExecContext(ctx, `SELECT pg_advisory_xact_lock(68317491)`)
 		require.NoError(t, err)
-		request := jobdb.SubmitJobRequest{Job: jobdb.SubmitJob{TenantId: "c2", JobID: "staged", GoalID: source.GoalID, Cell: source.Cell, CellRepo: source.CellRepo, JobType: "work", Data: jobdb.NewTaskDataOrPanic("same input")}}
+		request := jobdb.SubmitJobRequest{Job: jobdb.SubmitJob{TenantId: "c2", JobID: "staged", Cell: source.Cell, CellRepo: source.CellRepo, JobType: "work", Data: jobdb.NewTaskDataOrPanic("same input")}}
 		type outcome struct {
 			handle jobdb.JobHandle
 			err    error
@@ -103,9 +103,9 @@ func TestRetainedGoalConcurrentInitialHistory(t *testing.T) {
 		chapters, err := a.ListChapters(ctx, jobdb.ListChaptersRequest{JobKey: x.handle.JobKey})
 		require.NoError(t, err)
 		require.Len(t, chapters, 1)
-		listing, err := a.ListJobs(ctx, jobdb.ListJobsRequest{TenantIds: []string{"c2"}, GoalIDs: []string{source.GoalID}})
+		listing, err := a.ListJobs(ctx, jobdb.ListJobsRequest{TenantIds: []string{"c2"}, JobKeys: []jobdb.JobKey{x.handle.JobKey}})
 		require.NoError(t, err)
-		require.Len(t, listing.Jobs, 2, "origin plus one accepted selected identity")
+		require.Len(t, listing.Jobs, 1, "exactly one accepted job identity")
 	})
 }
 

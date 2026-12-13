@@ -2,103 +2,21 @@ package integration_test
 
 import (
 	"context"
-	"encoding/json"
-	"sort"
 	"testing"
 	"time"
 
 	"github.com/colony-2/jobdb/pkg/jobdb/celltest"
-	"github.com/colony-2/jobdb/pkg/jobdb/runtimetest"
 
 	"github.com/colony-2/jobdb/pkg/jobdb"
 	"github.com/stretchr/testify/require"
 )
-
-func TestGoalDiscovery(t *testing.T) {
-	goalRuntimes(t, func(t *testing.T, r jobdb.ConsumerRuntime) {
-		ctx := celltest.Context(context.Background())
-		a := goalSubmit(t, r, "a")
-		goalComplete(t, r, a, false)
-		b, err := celltest.Submit(r, runtimetest.PrimaryGoalContext(ctx), jobdb.SubmitJobRequest{Job: jobdb.SubmitJob{Cell: "test", CellRepo: "example.test/test", TenantId: "c2", JobID: "b", GoalID: a.GoalID, JobType: "special", Data: jobdb.NewTaskDataOrPanic(nil), Metadata: json.RawMessage(`{"repo":"repo-b"}`)}})
-		require.NoError(t, err)
-		c := goalSubmit(t, r, "c")
-		original, err := r.GetGoal(ctx, goalKey(a))
-		require.NoError(t, err)
-		require.NoError(t, r.CancelJob(ctx, jobdb.CancelJobRequest{JobKey: b.JobKey}))
-		page, err := r.ListGoals(ctx, jobdb.ListGoalsRequest{TenantId: "c2", Candidate: &jobdb.GoalCandidateFilter{MetadataEquals: []jobdb.MetadataPredicate{{Path: []string{"repo"}, Values: []any{"repo-b"}}}}})
-		require.NoError(t, err)
-		require.Len(t, page.Goals, 1)
-		for _, g := range page.Goals {
-			if g.GoalKey == goalKey(a) {
-				require.EqualValues(t, 2, g.CandidateCount)
-				require.EqualValues(t, 0, g.NonTerminalCandidateCount)
-				require.EqualValues(t, 2, g.TerminalCandidateCount)
-				require.Equal(t, original.Revision, g.Revision)
-				require.True(t, original.UpdatedAt.Equal(g.UpdatedAt))
-			}
-		}
-		deleted, err := r.(jobdb.JobDeletionRuntime).DeleteJobs(ctx, jobdb.DeleteJobsRequest{TenantID: "c2", JobIDs: []string{b.JobKey.JobId}})
-		require.NoError(t, err)
-		require.EqualValues(t, 1, deleted.DeletedCount)
-		hidden, err := r.ListGoals(ctx, jobdb.ListGoalsRequest{TenantId: "c2", Candidate: &jobdb.GoalCandidateFilter{JobIDs: []string{b.JobKey.JobId}}})
-		require.NoError(t, err)
-		require.Len(t, hidden.Goals, 1)
-		for _, g := range hidden.Goals {
-			if g.GoalKey == goalKey(a) {
-				require.EqualValues(t, 2, g.CandidateCount)
-				require.EqualValues(t, 2, g.TerminalCandidateCount)
-			}
-		}
-		req := jobdb.ListGoalsRequest{TenantId: "c2", PageSize: 1}
-		var ids []string
-		for {
-			page, err = r.ListGoals(ctx, req)
-			require.NoError(t, err)
-			require.Len(t, page.Goals, 1)
-			ids = append(ids, page.Goals[0].GoalKey.GoalID)
-			if page.NextPageToken == "" {
-				break
-			}
-			bad := req
-			bad.TenantId = "40F0meyA7Npn0VoSVtJ3cd5gXdD"
-			bad.PageToken = page.NextPageToken
-			_, err = r.ListGoals(ctx, bad)
-			require.ErrorIs(t, err, jobdb.ErrInvalidDependency)
-			bad = req
-			bad.States = []jobdb.GoalState{jobdb.GoalOpen}
-			bad.PageToken = page.NextPageToken
-			_, err = r.ListGoals(ctx, bad)
-			require.ErrorIs(t, err, jobdb.ErrInvalidDependency)
-			req.PageToken = page.NextPageToken
-		}
-		expected := []string{a.GoalID, c.GoalID}
-		sort.Strings(expected)
-		require.Equal(t, expected, ids)
-		page, err = r.ListGoals(ctx, jobdb.ListGoalsRequest{TenantId: "c2", GoalIDs: []string{a.GoalID}, States: []jobdb.GoalState{jobdb.GoalOpen}})
-		require.NoError(t, err)
-		require.Len(t, page.Goals, 1)
-		require.Zero(t, page.Goals[0].NonTerminalCandidateCount)
-		require.EqualValues(t, 2, page.Goals[0].TerminalCandidateCount)
-		failed, err := r.FailGoal(ctx, jobdb.FailGoalRequest{GoalKey: goalKey(a), Message: "no more attempts"})
-		require.NoError(t, err)
-		page, err = r.ListGoals(ctx, jobdb.ListGoalsRequest{TenantId: "c2", States: []jobdb.GoalState{jobdb.GoalFailed}, UpdatedAfter: &failed.UpdatedAt})
-		require.NoError(t, err)
-		require.Len(t, page.Goals, 1)
-		require.Equal(t, failed.Failure, page.Goals[0].Failure)
-		future := time.Now().Add(time.Hour)
-		page, err = r.ListGoals(ctx, jobdb.ListGoalsRequest{TenantId: "c2", CreatedAfter: &future})
-		require.NoError(t, err)
-		require.Empty(t, page.Goals)
-		require.Empty(t, page.NextPageToken)
-	})
-}
 
 func TestDependencyDiscovery(t *testing.T) {
 	goalRuntimes(t, func(t *testing.T, r jobdb.ConsumerRuntime) {
 		ctx := celltest.Context(context.Background())
 		a := goalSubmit(t, r, "a")
 		b := goalSubmit(t, r, "b")
-		da := jobdb.Dependency{Target: jobdb.DependencyTarget{GoalID: a.GoalID}, Condition: jobdb.JobPrereqSuccess}
+		da := jobdb.Dependency{Target: jobdb.DependencyTarget{JobID: a.JobKey.JobId}, Condition: jobdb.JobPrereqSuccess}
 		db := jobdb.Dependency{Target: jobdb.DependencyTarget{JobID: b.JobKey.JobId}, Condition: jobdb.JobPrereqComplete}
 		c := goalSubmit(t, r, "consumer", da, db)
 		_ = goalSubmit(t, r, "consumer-2", da)
@@ -159,7 +77,7 @@ func TestDependencyDiscoverySkipsExpiredPages(t *testing.T) {
 	goalRuntimes(t, func(t *testing.T, r jobdb.ConsumerRuntime) {
 		ctx := celltest.Context(context.Background())
 		a := goalSubmit(t, r, "a")
-		d := jobdb.Dependency{Target: jobdb.DependencyTarget{GoalID: a.GoalID}, Condition: jobdb.JobPrereqSuccess}
+		d := jobdb.Dependency{Target: jobdb.DependencyTarget{JobID: a.JobKey.JobId}, Condition: jobdb.JobPrereqSuccess}
 		// Prefix becomes expired without a scheduler mutation; a later consumer stays blocked.
 		expires := time.Now().Add(250 * time.Millisecond)
 		for _, id := range []string{"c1", "c2", "c3"} {

@@ -37,7 +37,7 @@ func TestLastLeaseUpdatedAtHTTP(t *testing.T) {
 	backend, err := pgruntime.NewSQLDB(ctx, db, pgruntime.Config{BlobStoreURI: "blobfs://" + t.TempDir()})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, backend.Close(ctx)) })
-	nativeGoalJob(t, ctx, db, "seed-cell")
+	nativeExactJob(t, ctx, db, "seed-cell")
 	for _, id := range []pgjobdb.JobID{"active", "archived", "unknown"} {
 		_, err := pgjobdb.SubmitJob(ctx, db, pgjobdb.SubmitJobRequest{Cell: "test", CellRepo: "example.test/test", TenantID: "c2", JobID: id, WorkerID: "submitter", JobType: "activity"})
 		require.NoError(t, err)

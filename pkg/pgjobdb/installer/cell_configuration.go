@@ -12,7 +12,7 @@ func validateCellConfiguration(ctx context.Context, tx *sql.Tx, version int) err
  to_regclass('pgjobdb.project_cell_configuration_upgrade') IS NOT NULL`).Scan(&exists, &certificate); err != nil {
 		return err
 	}
-	if version < FormatVersion {
+	if version < retainedFormat {
 		if exists || certificate {
 			return fmt.Errorf("pgjobdb: unexpected cell configuration definitions in format %d", version)
 		}

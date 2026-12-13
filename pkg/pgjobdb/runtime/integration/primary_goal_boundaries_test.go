@@ -55,7 +55,7 @@ func (s *selectedFaultHistory) Create(ctx context.Context, key runtimecore.Chapt
 	return s.ChapterLog.Create(ctx, key, ch)
 }
 
-func TestSelectedIndependentHistoryBoundaries(t *testing.T) {
+func TestIndependentHistoryBoundaries(t *testing.T) {
 	runDatabaseTest(t, func(ctx context.Context, db *sql.DB) {
 		ctx = runtimetest.PrimaryGoalContext(ctx)
 		_, err := db.ExecContext(ctx, "CREATE DATABASE selected_chapters")
@@ -80,9 +80,8 @@ func TestSelectedIndependentHistoryBoundaries(t *testing.T) {
 		runtime := makeRuntime()
 		source, err := celltest.Submit(runtime, ctx, jobdb.SubmitJobRequest{Job: jobdb.SubmitJob{TenantId: "c2", JobID: "source", Cell: "test", CellRepo: "example.test/test", JobType: "work", Data: jobdb.NewTaskDataOrPanic(nil)}})
 		require.NoError(t, err)
-		retireNativeMember(t, ctx, db, "source")
 		request := func(id string) jobdb.SubmitJobRequest {
-			return jobdb.SubmitJobRequest{Job: jobdb.SubmitJob{TenantId: "c2", JobID: id, GoalID: source.GoalID, Cell: source.Cell, CellRepo: source.CellRepo, JobType: "work", Data: jobdb.NewTaskDataOrPanic("retained", jobdb.NewArtifactFromBytes("input.txt", []byte("independent blobfs artifact")))}}
+			return jobdb.SubmitJobRequest{Job: jobdb.SubmitJob{TenantId: "c2", JobID: id, Cell: source.Cell, CellRepo: source.CellRepo, JobType: "work", Data: jobdb.NewTaskDataOrPanic("retained", jobdb.NewArtifactFromBytes("input.txt", []byte("independent blobfs artifact")))}}
 		}
 		t.Run("history failure", func(t *testing.T) {
 			history.fail = true
@@ -92,7 +91,6 @@ func TestSelectedIndependentHistoryBoundaries(t *testing.T) {
 			assertNoSelectedScheduler(t, ctx, db, "history-failure")
 			_, err = runtime.SubmitJob(ctx, request("history-failure"))
 			require.NoError(t, err)
-			retireNativeMember(t, ctx, db, "history-failure")
 		})
 		t.Run("initial upload rollback permits ordinary retry", func(t *testing.T) {
 			history.failUpload = true
@@ -107,11 +105,9 @@ func TestSelectedIndependentHistoryBoundaries(t *testing.T) {
 			require.False(t, storyExists)
 			handle, err := makeRuntime().SubmitJob(ctx, request("upload-failure"))
 			require.NoError(t, err)
-			require.Equal(t, source.GoalID, handle.GoalID)
 			chapter, err := chapters.Get(ctx, runtimecore.ChapterLogKey{JobKey: handle.JobKey}, 0)
 			require.NoError(t, err)
 			require.Len(t, chapter.Artifacts, 1)
-			retireNativeMember(t, ctx, db, "upload-failure")
 		})
 		t.Run("incomplete story ordinary retry", func(t *testing.T) {
 			_, err := historyDB.ExecContext(ctx, `INSERT INTO public.jobdb_chapter_stories
@@ -142,10 +138,8 @@ func TestSelectedIndependentHistoryBoundaries(t *testing.T) {
 			require.NoError(t, stream.Close())
 			require.Equal(t, "independent blobfs artifact", string(content))
 			// Recreate artifact inputs and validate the complete existing initial chapter.
-			h, err := makeRuntime().SubmitJob(ctx, request("rejected"))
+			_, err = makeRuntime().SubmitJob(ctx, request("rejected"))
 			require.NoError(t, err)
-			require.Equal(t, source.GoalID, h.GoalID)
-			retireNativeMember(t, ctx, db, "rejected")
 		})
 		t.Run("scheduler rollback retains independent history", func(t *testing.T) {
 			_, err := db.ExecContext(ctx, `CREATE FUNCTION pgjobdb.test_receipt_failure() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -166,7 +160,6 @@ CREATE TRIGGER test_receipt_failure BEFORE UPDATE ON pgjobdb.job_preparations FO
 			req.Job.Dependencies = []jobdb.Dependency{{Target: jobdb.DependencyTarget{JobID: source.JobKey.JobId}, Condition: jobdb.JobPrereqSuccess}}
 			_, err = makeRuntime().SubmitJob(ctx, req)
 			require.NoError(t, err)
-			retireNativeMember(t, ctx, db, "rolled-back")
 		})
 		t.Run("lost publication response", func(t *testing.T) {
 			scheduler.after = func() error { return errors.New("injected committed response loss") }
@@ -178,20 +171,7 @@ CREATE TRIGGER test_receipt_failure BEFORE UPDATE ON pgjobdb.job_preparations FO
 			second, err := makeRuntime().SubmitJob(ctx, request("lost-response"))
 			require.NoError(t, err)
 			require.Equal(t, first, second)
-			retireNativeMember(t, ctx, db, "lost-response")
 		})
-		t.Run("retained history cannot bypass closure", func(t *testing.T) {
-			scheduler.before = func(context.Context, runtimecore.CreateJobRequest) error { return errors.New("defer publication") }
-			_, err := runtime.SubmitJob(ctx, request("closed"))
-			require.Error(t, err)
-			scheduler.before = nil
-			_, err = runtime.FailGoal(ctx, jobdb.FailGoalRequest{GoalKey: jobdb.GoalKey{TenantId: "c2", GoalID: source.GoalID}, Message: "closed"})
-			require.NoError(t, err)
-			_, err = makeRuntime().SubmitJob(ctx, request("closed"))
-			require.ErrorIs(t, err, jobdb.ErrGoalConflict)
-			assertNoSelectedScheduler(t, ctx, db, "closed")
-			_, err = chapters.Get(ctx, runtimecore.ChapterLogKey{JobKey: jobdb.JobKey{TenantId: "c2", JobId: "closed"}}, 0)
-			require.NoError(t, err)
-		})
+
 	})
 }

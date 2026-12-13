@@ -59,7 +59,7 @@ func TestConsumerHTTPRetiresAttachment(t *testing.T) {
 		probe := &nativeMutationProbe{Runtime: rt}
 		a := goalSubmit(t, probe, "a")
 		b := goalSubmit(t, probe, "b")
-		_ = goalSubmit(t, probe, "consumer", jobdb.Dependency{Target: jobdb.DependencyTarget{GoalID: a.GoalID}, Condition: jobdb.JobPrereqSuccess})
+		_ = goalSubmit(t, probe, "consumer", jobdb.Dependency{Target: jobdb.DependencyTarget{JobID: a.JobKey.JobId}, Condition: jobdb.JobPrereqSuccess})
 		for _, signed := range []bool{false, true} {
 			t.Run(map[bool]string{false: "default", true: "signed"}[signed], func(t *testing.T) {
 				view := jobdbtest.NewNamespacedBackend(probe, "")
@@ -73,7 +73,7 @@ func TestConsumerHTTPRetiresAttachment(t *testing.T) {
 				before := schedulerSnapshot(t, ctx, db)
 				probe.mutations.Store(0)
 				probe.attachments.Store(0)
-				request := httptest.NewRequest(http.MethodPut, "/v1/tenants/c2/goals/"+a.GoalID+"/candidates/"+b.JobKey.JobId, nil)
+				request := httptest.NewRequest(http.MethodPut, "/v1/tenants/c2/goals/"+a.JobKey.JobId+"/candidates/"+b.JobKey.JobId, nil)
 				response := httptest.NewRecorder()
 				celltest.Handler(handler).ServeHTTP(response, request)
 				require.Equal(t, http.StatusNotFound, response.Code)

@@ -36,6 +36,15 @@ func (s Scheduler) GetJob(ctx context.Context, key jobdb.JobKey) (runtimecore.St
 	if err != nil {
 		return runtimecore.StoredJob{}, err
 	}
+	var source string
+	err = s.DB.QueryRowContext(ctx, `SELECT prior.job_id FROM pgjobdb.job_facts destination
+	 JOIN pgjobdb.job_facts prior ON prior.tenant_id=destination.tenant_id AND prior.job_id=to_jsonb(destination)->>'restart_source_job_id'
+	 WHERE destination.tenant_id=$1 AND destination.job_id=$2 AND destination.hidden_at IS NULL AND prior.hidden_at IS NULL`, key.TenantId, key.JobId).Scan(&source)
+	if err == nil {
+		row.RestartSource = &jobdb.JobKey{TenantId: key.TenantId, JobId: source}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return runtimecore.StoredJob{}, err
+	}
 	if row.Store == jobdb.JobStoreActive && row.LeaseWorkerID != "" {
 		// The public job projection deliberately omits lease IDs. JobDB's
 		// secrets broker needs the identity internally and then independently
@@ -62,7 +71,6 @@ func (s Scheduler) GetJob(ctx context.Context, key jobdb.JobKey) (runtimecore.St
 func (s Scheduler) ListJobs(ctx context.Context, req runtimecore.ListJobsRequest) (runtimecore.ListJobsResponse, error) {
 	opts := pgjobdb.ListJobsOptions{AppendKeys: req.AppendKeys,
 		CellNames: req.CellNames,
-		GoalIDs:   req.GoalIDs,
 		RootOnly:  req.RootOnly, CreatedAfter: req.CreatedAfter, IncludeHidden: req.IncludeHidden,
 		CreatedBefore: req.CreatedBefore, PageSize: req.PageSize,
 		PageToken: req.PageToken, // PostgreSQL owns eligibility time.
@@ -112,7 +120,7 @@ func (s Scheduler) ListJobs(ctx context.Context, req runtimecore.ListJobsRequest
 		row := runtimecore.StoredJob{CrashBudgetRemaining: summary.CrashBudgetRemaining, ResourceBackoff: summary.ResourceBackoff, ResourceResume: summary.ResourceResume, RecordKind: summary.RecordKind, TerminalFailure: summary.TerminalFailure,
 			Cell:   jobdb.ResolvedCell{Cell: summary.Cell, CellID: summary.CellID, CellRepo: summary.CellRepo},
 			JobKey: jobdb.JobKey{TenantId: string(summary.TenantID), JobId: string(summary.JobID)},
-			GoalID: summary.GoalID, Store: jobdb.JobStore(summary.Store), Status: jobdb.JobStatus(summary.Status),
+			Store:  jobdb.JobStore(summary.Store), Status: jobdb.JobStatus(summary.Status),
 			AppendKey: summary.AppendKey, JobType: string(summary.JobType), RouteJobType: string(summary.RouteJobType), WorkKind: runtimecore.WorkKind(summary.WorkKind),
 			AppMetadata: summary.AppMetadata, SchemaHash: summary.SchemaHash, ParentJobID: string(summary.ParentJobID),
 			CreatedAt: summary.CreatedAt, AvailableAt: summary.AvailableAt, ExpiresAt: summary.ExpiresAt,
@@ -165,7 +173,6 @@ func metadataPredicatesToPgjobdb(input []jobdb.MetadataPredicate) ([]pgjobdb.Met
 func storedJobFromDetail(detail pgjobdb.JobDetail) (runtimecore.StoredJob, error) {
 	row := runtimecore.StoredJob{CrashBudgetRemaining: detail.CrashBudgetRemaining, ResourceBackoff: detail.ResourceBackoff, ResourceResume: detail.ResourceResume, RecordKind: detail.RecordKind, TerminalFailure: detail.TerminalFailure, AppendKey: detail.AppendKey, AppendGeneration: detail.AppendGeneration,
 		Cell:   jobdb.ResolvedCell{Cell: detail.Cell, CellID: detail.CellID, CellRepo: detail.CellRepo},
-		GoalID: detail.GoalID, OtherGoalIDs: detail.OtherGoalIDs,
 		JobKey: jobdb.JobKey{TenantId: string(detail.TenantID), JobId: string(detail.JobID)},
 		Store:  jobdb.JobStore(detail.Store), Status: jobdb.JobStatus(detail.Status),
 		JobType: string(detail.JobType), RouteJobType: string(detail.RouteJobType),

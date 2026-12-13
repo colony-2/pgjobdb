@@ -16,6 +16,9 @@ import (
 // All scope/key data is read in one statement, followed by one bounded event query.
 func ListLeaseEvents(ctx context.Context, db DB, req jobdb.ListLeaseEventsRequest) (jobdb.ListLeaseEventsResponse, error) {
 	empty := jobdb.ListLeaseEventsResponse{Events: []jobdb.LeaseEvent{}}
+	if req.GoalIDs != nil {
+		return empty, jobdb.ErrJobGoalSemanticsUnsupported
+	}
 	req, err := jobdb.NormalizeLeaseEventRequest(req)
 	if err != nil {
 		return empty, err
@@ -82,7 +85,7 @@ func ListLeaseEvents(ctx context.Context, db DB, req jobdb.ListLeaseEventsReques
 		var e jobdb.LeaseEvent
 		var task, source, previous sql.NullString
 		var expiry sql.NullTime
-		if err = rows.Scan(&e.EventID, &e.EventType, &e.OccurredAt, &e.JobKey.TenantId, &e.JobKey.JobId, &e.CellID, &e.Cell, &e.CellRepo, &e.GoalID, &e.JobType, &e.Route.JobType, &task, &e.LeaseID, &e.WorkerID, &e.LeaseExpiresAt, &expiry, &source, &previous); err != nil {
+		if err = rows.Scan(&e.EventID, &e.EventType, &e.OccurredAt, &e.JobKey.TenantId, &e.JobKey.JobId, &e.CellID, &e.Cell, &e.CellRepo, &e.JobType, &e.Route.JobType, &task, &e.LeaseID, &e.WorkerID, &e.LeaseExpiresAt, &expiry, &source, &previous); err != nil {
 			return empty, err
 		}
 		e.Route.TaskType = task.String
@@ -137,10 +140,6 @@ func leaseEventsQuery(req jobdb.ListLeaseEventsRequest, ids []string, pos *cells
 		}
 		predicates = append(predicates, "e.event_type=ANY("+bind(pq.Array(values))+")")
 	}
-	if req.GoalIDs != nil {
-		p := bind(pq.Array(req.GoalIDs))
-		predicates = append(predicates, "e.goal_id=ANY("+p+")")
-	}
 	if req.Routes != nil {
 		routes := []string{}
 		for _, r := range req.Routes {
@@ -161,6 +160,6 @@ func leaseEventsQuery(req jobdb.ListLeaseEventsRequest, ids []string, pos *cells
 	if pos != nil {
 		predicates = append(predicates, "(e.occurred_at,e.event_id) < ("+bind(pos.Time)+","+bind(pos.ID)+")")
 	}
-	query := prefix + `SELECT e.event_id::text,e.event_type,e.occurred_at,e.tenant_id,e.job_id,e.cell_id,e.cell_name,e.cell_repo,e.goal_id,e.job_type,e.route_job_type,e.route_task_type,e.lease_id,e.worker_id,e.lease_expires_at,e.previous_lease_expires_at,e.acquisition_source,e.previous_lease_id FROM pgjobdb.lease_events e` + joins + " WHERE " + strings.Join(predicates, " AND ") + " ORDER BY e.occurred_at DESC,e.event_id DESC LIMIT " + bind(req.PageSize+1)
+	query := prefix + `SELECT e.event_id::text,e.event_type,e.occurred_at,e.tenant_id,e.job_id,e.cell_id,e.cell_name,e.cell_repo,e.job_type,e.route_job_type,e.route_task_type,e.lease_id,e.worker_id,e.lease_expires_at,e.previous_lease_expires_at,e.acquisition_source,e.previous_lease_id FROM pgjobdb.lease_events e` + joins + " WHERE " + strings.Join(predicates, " AND ") + " ORDER BY e.occurred_at DESC,e.event_id DESC LIMIT " + bind(req.PageSize+1)
 	return query, args
 }

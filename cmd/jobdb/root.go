@@ -39,21 +39,6 @@ var runDirectServerFunc = runDirectServer
 
 func newRootCmd() *cobra.Command {
 	root := cli.NewRootCmd()
-	// Remove the inherited mutation, including its executable registration.
-	for _, goals := range root.Commands() {
-		if goals.Name() != "goals" {
-			continue
-		}
-		for _, child := range goals.Commands() {
-			if child.Name() == "add-candidate" {
-				goals.RemoveCommand(child)
-			}
-		}
-		goals.Short = "Inspect goals and record explicit failure"
-		goals.Long = ""
-		goals.Args = cobra.NoArgs
-		goals.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
-	}
 	for _, command := range root.Commands() {
 		if command.Name() == "project" {
 			command.AddCommand(newPostgresProjectsCmd())
@@ -137,15 +122,7 @@ func resolveRequiredString(flagValue, envVar, fieldName string) (string, error) 
 // must authenticate access upstream; embeddings install their own verified policy.
 func administrativeCellIngress(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := jobdb.WithCellAuthority(r.Context(), jobdb.CellAuthority{Principal: "server-administrator", TenantID: "*", Permissions: map[string]bool{"cells.create": true, "cells.get": true, "cells.list": true, "cells.update": true, "cells.retire": true, "cells.restore": true, "jobs.submit": true, "goals.get": true, "goals.select-primary": true, "jobs.list": true, "jobs.acquire": true}})
-		ctx = jobdb.WithPrimaryGoalSelectionAuthorizer(ctx, func(ctx context.Context, goal jobdb.GoalKey, target jobdb.ResolvedCell) error {
-			for _, permission := range []string{"goals.get", "goals.select-primary"} {
-				if err := jobdb.AuthorizeCell(ctx, goal.TenantId, target.CellID, permission); err != nil {
-					return jobdb.ErrPrimaryGoalSelectionForbidden
-				}
-			}
-			return nil
-		})
+		ctx := jobdb.WithCellAuthority(r.Context(), jobdb.CellAuthority{Principal: "server-administrator", TenantID: "*", Permissions: map[string]bool{"cells.create": true, "cells.get": true, "cells.list": true, "cells.update": true, "cells.retire": true, "cells.restore": true, "jobs.submit": true, "jobs.list": true, "jobs.acquire": true}})
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

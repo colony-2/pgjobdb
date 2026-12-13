@@ -140,7 +140,7 @@ func runTaskDelegation(t *testing.T, rt jobdb.ConsumerRuntime, factory func(work
 	child := result.lease
 	require.NotNil(t, child)
 	require.Equal(t, handle, child.Job())
-	require.NotEmpty(t, handle.GoalID)
+	require.NotEmpty(t, handle.JobKey.JobId)
 	require.NotEmpty(t, handle.CellID)
 	require.Equal(t, jobdb.Route{JobType: worker.Name()}, child.Route())
 	require.False(t, child.LeaseExpiry().After(task.deadline))

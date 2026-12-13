@@ -3,7 +3,6 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -11,14 +10,13 @@ import (
 	"time"
 
 	"github.com/colony-2/jobdb/pkg/jobdb/celltest"
-	"github.com/colony-2/jobdb/pkg/jobdb/runtimetest"
 
 	"github.com/colony-2/jobdb/pkg/jobdb"
 	wf "github.com/colony-2/jobdb/pkg/workflow"
 	"github.com/stretchr/testify/require"
 )
 
-func TestExecutionGoalWaitRecoveryAndReplay(t *testing.T) {
+func TestExecutionExactJobWaitRecoveryAndReplay(t *testing.T) {
 	for _, backend := range []string{"embedded", "http"} {
 		for _, inTask := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/task=%v", backend, inTask), func(t *testing.T) {
@@ -28,28 +26,26 @@ func TestExecutionGoalWaitRecoveryAndReplay(t *testing.T) {
 					return jobdb.NewTaskDataOrPanic("winner"), nil
 				}}
 				first := submitScoped(t, rt, producer.Name())
-				info, err := rt.GetJob(ctx, first)
-				require.NoError(t, err)
 				var bound string
 				var calls atomic.Int32
 				task := scopeTask{func(c wf.TaskContext, in jobdb.TaskData) (jobdb.TaskData, error) {
 					calls.Add(1)
-					bindings, err := c.AwaitGoals(info.GoalID)
+					err := c.AwaitJobs(first.JobId)
 					if err != nil {
 						return nil, err
 					}
-					bound = bindings[0].SatisfiedByJobID
+					bound = first.JobId
 					return jobdb.NewTaskDataOrPanic(bound), nil
 				}}
 				consumer := wf.ExecutionWorker{JobType: "consumer", Execute: func(c wf.ExecutionContext, in jobdb.JobData) (jobdb.JobData, error) {
 					if inTask {
 						return c.DoTask(scopeCall("wait"), func(context.Context) (jobdb.TaskData, error) { return in, nil })
 					}
-					bindings, err := c.AwaitGoals(info.GoalID)
+					err := c.AwaitJobs(first.JobId)
 					if err != nil {
 						return nil, err
 					}
-					bound = bindings[0].SatisfiedByJobID
+					bound = first.JobId
 					return jobdb.NewTaskDataOrPanic(bound), nil
 				}}
 				key := submitScoped(t, rt, consumer.Name())
@@ -61,27 +57,23 @@ func TestExecutionGoalWaitRecoveryAndReplay(t *testing.T) {
 					return out
 				}
 				require.Equal(t, wf.JobRunSuspended, run().Status)
-				require.NoError(t, rt.CancelJob(ctx, jobdb.CancelJobRequest{JobKey: first}))
-				replacementHandle, err := rt.SubmitJob(runtimetest.PrimaryGoalContext(ctx), jobdb.SubmitJobRequest{Job: jobdb.SubmitJob{TenantId: "c2", Cell: "test", CellRepo: "example.test/test", JobID: "recovery-producer", JobType: producer.Name(), GoalID: info.GoalID, Data: jobdb.NewTaskDataOrPanic(nil)}})
-				replacement := replacementHandle.JobKey
-				require.NoError(t, err)
-				out, err := runGoalWorkflow(t, rt, replacement, producer)
+				out, err := runGoalWorkflow(t, rt, first, producer)
 				require.NoError(t, err)
 				require.Equal(t, wf.JobRunCompleted, out.Status)
 				require.Equal(t, wf.JobRunCompleted, run().Status)
-				require.Equal(t, replacement.JobId, bound)
+				require.Equal(t, first.JobId, bound)
 				before := goalExecutionRecords(t, rt, key)
 				count := calls.Load()
 				replay, err := replayGoalWorkflow(t, rt, key, consumer, task)
 				require.NoError(t, err)
-				require.Equal(t, jobdb.NewTaskDataOrPanic(replacement.JobId).GetDataOrPanic(), replay.GetDataOrPanic())
+				require.Equal(t, jobdb.NewTaskDataOrPanic(first.JobId).GetDataOrPanic(), replay.GetDataOrPanic())
 				require.Equal(t, count, calls.Load())
 				require.Equal(t, before, goalExecutionRecords(t, rt, key))
 			})
 		}
 	}
 }
-func TestExecutionGoalFailureAdmissionAndReplay(t *testing.T) {
+func TestExecutionExactJobFailureAdmissionAndReplay(t *testing.T) {
 	for _, backend := range []string{"embedded", "http"} {
 		for _, submission := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/submission=%v", backend, submission), func(t *testing.T) {
@@ -89,16 +81,15 @@ func TestExecutionGoalFailureAdmissionAndReplay(t *testing.T) {
 				rt := configurationTransport(t, conformanceRuntimeFactory(t)(t), backend)
 				a, err := celltest.Submit(rt, ctx, jobdb.SubmitJobRequest{Job: jobdb.SubmitJob{Cell: "test", CellRepo: "example.test/test", TenantId: "c2", JobType: "producer", Data: jobdb.NewTaskDataOrPanic(nil)}})
 				require.NoError(t, err)
-				goal := jobdb.GoalKey{TenantId: "c2", GoalID: a.GoalID}
 				var calls atomic.Int32
 				consumer := wf.ExecutionWorker{JobType: "consumer", Execute: func(c wf.ExecutionContext, in jobdb.JobData) (jobdb.JobData, error) {
 					calls.Add(1)
-					_, err := c.AwaitGoals(goal.GoalID)
+					_, err := c.AwaitDependencies(jobdb.Dependency{Target: jobdb.DependencyTarget{JobID: a.JobKey.JobId}, Condition: jobdb.JobPrereqSuccess})
 					return nil, err
 				}}
 				request := jobdb.SubmitJobRequest{Job: jobdb.SubmitJob{Cell: "test", CellRepo: "example.test/test", TenantId: "c2", JobType: "consumer", Data: jobdb.NewTaskDataOrPanic(nil), RunPolicy: jobdb.RunPolicy{Retry: jobdb.RetryPolicy{MaximumAttempts: 3}}}}
 				if submission {
-					request.Job.Dependencies = []jobdb.Dependency{{Target: jobdb.DependencyTarget{GoalID: goal.GoalID}, Condition: jobdb.JobPrereqSuccess}}
+					request.Job.Dependencies = []jobdb.Dependency{{Target: jobdb.DependencyTarget{JobID: a.JobKey.JobId}, Condition: jobdb.JobPrereqSuccess}}
 				}
 				h, err := celltest.Submit(rt, ctx, request)
 				require.NoError(t, err)
@@ -107,8 +98,7 @@ func TestExecutionGoalFailureAdmissionAndReplay(t *testing.T) {
 					require.NoError(t, err)
 					require.Equal(t, wf.JobRunSuspended, out.Status)
 				}
-				failed, err := rt.FailGoal(ctx, jobdb.FailGoalRequest{GoalKey: goal, Message: "human explanation"})
-				require.NoError(t, err)
+				require.NoError(t, rt.CancelJob(ctx, jobdb.CancelJobRequest{JobKey: a.JobKey}))
 				out, err := runGoalWorkflow(t, rt, h.JobKey, consumer)
 				require.NoError(t, err)
 				require.Equal(t, wf.JobRunFailed, out.Status)
@@ -116,23 +106,19 @@ func TestExecutionGoalFailureAdmissionAndReplay(t *testing.T) {
 					require.Zero(t, calls.Load())
 				}
 				_, err = replayGoalWorkflow(t, rt, h.JobKey, consumer)
-				require.ErrorIs(t, err, jobdb.ErrGoalFailed)
-				var typed *jobdb.GoalFailedError
-				require.True(t, errors.As(err, &typed))
-				require.Equal(t, *failed.Failure, typed.Failure)
+				var typed *jobdb.DependencyFailedError
+				require.ErrorAs(t, err, &typed)
+				require.Equal(t, a.JobKey.JobId, typed.Failure.JobID)
 				job, err := rt.GetJob(ctx, h.JobKey)
 				require.NoError(t, err)
 				_, err = job.Data.GetData()
-				require.ErrorIs(t, err, jobdb.ErrGoalFailed)
-				own, err := rt.GetGoal(ctx, jobdb.GoalKey{TenantId: "c2", GoalID: h.GoalID})
-				require.NoError(t, err)
-				require.Equal(t, jobdb.GoalOpen, own.State)
+				require.ErrorAs(t, err, new(*jobdb.DependencyFailedError))
 			})
 		}
 	}
 }
 
-func TestExecutionRestartGoalAdmission(t *testing.T) {
+func TestExecutionRestartExactAdmission(t *testing.T) {
 	for _, backend := range []string{"embedded", "http"} {
 		t.Run(backend, func(t *testing.T) {
 			ctx := celltest.Context(context.Background())
@@ -158,16 +144,15 @@ func TestExecutionRestartGoalAdmission(t *testing.T) {
 			require.NotEmpty(t, target)
 			upstream, err := celltest.Submit(rt, ctx, jobdb.SubmitJobRequest{Job: jobdb.SubmitJob{Cell: "test", CellRepo: "example.test/test", TenantId: "c2", JobType: "upstream", Data: jobdb.NewTaskDataOrPanic(nil)}})
 			require.NoError(t, err)
-			restart, err := rt.SubmitRestartJob(ctx, jobdb.SubmitRestartJobRequest{Job: jobdb.SubmitRestartJob{Cell: "test", PriorJobKey: source, ExecutionRestart: &jobdb.ExecutionRestart{ScopeID: target}, Dependencies: []jobdb.Dependency{{Target: jobdb.DependencyTarget{GoalID: upstream.GoalID}, Condition: jobdb.JobPrereqSuccess}}}})
+			restart, err := rt.SubmitRestartJob(ctx, jobdb.SubmitRestartJobRequest{Job: jobdb.SubmitRestartJob{Cell: "test", PriorJobKey: source, ExecutionRestart: &jobdb.ExecutionRestart{ScopeID: target}, Dependencies: []jobdb.Dependency{{Target: jobdb.DependencyTarget{JobID: upstream.JobKey.JobId}, Condition: jobdb.JobPrereqSuccess}}}})
 			require.NoError(t, err)
-			_, err = rt.FailGoal(ctx, jobdb.FailGoalRequest{GoalKey: jobdb.GoalKey{TenantId: "c2", GoalID: upstream.GoalID}, Message: "new dependency failed"})
-			require.NoError(t, err)
+			require.NoError(t, rt.CancelJob(ctx, jobdb.CancelJobRequest{JobKey: upstream.JobKey}))
 			out, err = runGoalWorkflow(t, rt, restart.JobKey, worker, task)
 			require.NoError(t, err)
 			require.Equal(t, wf.JobRunFailed, out.Status)
 			require.EqualValues(t, 1, calls.Load())
 			_, err = replayGoalWorkflow(t, rt, restart.JobKey, worker, task)
-			require.ErrorIs(t, err, jobdb.ErrGoalFailed)
+			require.ErrorAs(t, err, new(*jobdb.DependencyFailedError))
 		})
 	}
 }

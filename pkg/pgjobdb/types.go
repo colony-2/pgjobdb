@@ -41,6 +41,7 @@ type RuntimeMetadata struct {
 }
 
 type SubmitJobRequest struct {
+	RestartSource       *jobdb.JobKey
 	AppendKey           string
 	AppendGeneration    int64
 	Cell, CellRepo      string

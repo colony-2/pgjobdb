@@ -41,7 +41,7 @@ class EvidenceTests(NativeRunnerSimulation):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         for b in verify.BEHAVIORS:
-            (self.root / (b + '.json')).write_text(json.dumps({'behavior': b, 'status': 'passed'}))
+            (self.root / (b + '.json')).write_text(json.dumps({'behavior': b, 'status': 'passed', 'candidate': 'fixture', 'base': 'base'}))
             (self.root / (b + '.log')).write_text('test evidence\n')
         self.env = patch.dict(os.environ, INBOX=str(self.root), OUTBOX=str(self.root), CANDIDATE='fixture', BASE='base')
         self.env.start(); self.addCleanup(self.env.stop)
@@ -49,16 +49,24 @@ class EvidenceTests(NativeRunnerSimulation):
     def test_success_and_forced_check_failure(self):
         verify.aggregate()
         self.assertIn('service_free: passed', (self.root / 'verification.md').read_text())
-        (self.root / 'installer.json').write_text(json.dumps({'behavior': 'installer', 'status': 'failed'}))
+        (self.root / 'installer.json').write_text(json.dumps({'behavior': 'installer', 'status': 'failed', 'candidate': 'fixture', 'base': 'base'}))
         verify.aggregate()
         self.assertIn('installer: failed', (self.root / 'verification.md').read_text())
+
+    def test_mixed_candidate_fails(self):
+        path = self.root / 'installer.json'
+        record = json.loads(path.read_text())
+        record['candidate'] = 'different-candidate'
+        path.write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, 'candidate or base mismatch'):
+            verify.aggregate()
 
     def test_missing_and_malformed_evidence_fail(self):
         for content in ('invalid json', '{"behavior":"installer","status":"skipped"}'):
             (self.root / 'installer.json').write_text(content)
             with self.assertRaises((ValueError, json.JSONDecodeError)): verify.aggregate()
         (self.root / 'runtime.log').unlink()
-        (self.root / 'installer.json').write_text(json.dumps({'behavior': 'installer', 'status': 'passed'}))
+        (self.root / 'installer.json').write_text(json.dumps({'behavior': 'installer', 'status': 'passed', 'candidate': 'fixture', 'base': 'base'}))
         with self.assertRaises(FileNotFoundError): verify.aggregate()
 
     def test_empty_log_fails(self):
@@ -79,7 +87,7 @@ class EvidenceTests(NativeRunnerSimulation):
             elif argv[:3] == ['go', 'tool', 'test2json']:
                 kwargs['stdout'].write(json.dumps({'Test':'TestLocal', 'Action':'pass'})+'\n')
             elif '-test.list=.' in argv:
-                kwargs['stdout'].write('TestLocal\nTestPostgresConsumerGoalsCommands\nTestPostgresProjectCommands\nTestPostgresResourceBackoffMigrationCommands\n')
+                kwargs['stdout'].write('TestLocal\nTestPostgresConsumerExactWaitCommands\nTestPostgresProjectCommands\nTestPostgresOfflineMigrationCommands\n')
             elif '-test.v=test2json' in argv:
                 observed.append(kwargs['env'])
             return 0
@@ -112,7 +120,7 @@ class EvidenceTests(NativeRunnerSimulation):
                 elif argv[1:3] == ['tool', 'test2json']:
                     kwargs['stdout'].write(json.dumps({'Test':'TestRequired', 'Action':'skip'})+'\n')
             elif '-test.list=.' in argv:
-                kwargs['stdout'].write('TestRequired\nTestPostgresConsumerGoalsCommands\nTestPostgresProjectCommands\nTestPostgresResourceBackoffMigrationCommands\n')
+                kwargs['stdout'].write('TestRequired\nTestPostgresConsumerExactWaitCommands\nTestPostgresProjectCommands\nTestPostgresOfflineMigrationCommands\n')
             elif argv[0] != 'python3':
                 kwargs['stdout'].write('--- SKIP: TestRequired (0.00s)\n')
             return 0
@@ -259,7 +267,7 @@ with open({log!r}, 'w') as f:
 
 class SelectionTests(NativeRunnerSimulation):
     def test_complete_disjoint_partitions_and_nested_packages(self):
-        names = ['TestLocal', 'TestConsumerGoalsRejectBeforeHTTP', 'TestPostgresConsumerGoalsCommands', 'TestPostgresProjectCommands', 'TestPostgresResourceBackoffMigrationCommands']
+        names = ['TestLocal', 'TestConsumerGoalsRejectBeforeHTTP', 'TestPostgresConsumerExactWaitCommands', 'TestPostgresProjectCommands', 'TestPostgresOfflineMigrationCommands']
         free = verify.select_tests(verify.COMMAND, names, 'service_free')
         runtime = verify.select_tests(verify.COMMAND, names, 'runtime')
         self.assertEqual(set(free) | set(runtime), set(names))
@@ -291,7 +299,10 @@ class SelectionTests(NativeRunnerSimulation):
         for parent, children in {
             'TestRetainedGoalProtectionDefinitions': ['project_search_path'],
             'TestTenantConfiguration': ['reopen_and_connection_ownership'],
-            'TestResourceBackoffHTTPPostgres': ['H08_pre_eagain_client'],
+            'TestResourceBackoffHTTPPostgres': ['goal_free_submission_response'] + [
+                name for scope in ('tenant', 'project', 'delegated') for name in (
+                    scope, scope + '/H02_strict_request_before_mutation', scope + '/H04_binding',
+                    scope + '/H03_H07_expired_exact_receipt_after_reopen')],
             'TestResourceBackoffWorkflowPostgres': [
                 'acknowledged_local', 'acknowledged_external', 'failed_before_commit_unselected', 'lost_after_commit',
                 'cancel_resumed_wait',
@@ -347,7 +358,7 @@ class SelectionTests(NativeRunnerSimulation):
         with self.assertRaises(ValueError): verify.select_tests('fixture', [], 'runtime')
 
     def test_required_database_skips_fail_even_after_zero_exit(self):
-        for name in ('TestPostgresConsumerGoalsCommands', 'TestConsumerHTTPRetiresAttachment', 'TestInstaller', 'TestPostgresTaskDelegation'):
+        for name in ('TestPostgresConsumerExactWaitCommands', 'TestConsumerHTTPRetiresAttachment', 'TestInstaller', 'TestPostgresTaskDelegation'):
             for action in ('skip', 'fail'):
                 with self.assertRaisesRegex(ValueError, 'did not pass'):
                     verify.validate_outcomes([{'Test':name, 'Action':action}], [name])
@@ -430,6 +441,9 @@ class SelectionTests(NativeRunnerSimulation):
                 runs, pending = [], []
                 def command(argv, log, **kwargs):
                     if argv[:2] == ['go', 'list']: kwargs['stdout'].write(verify.INTEGRATION + '\n')
+                    elif argv[-1] == '17-http': Path(argv[-2]).touch()
+                    elif Path(argv[0]).name == 'format17-http':
+                        kwargs['stdout'].write('--- PASS: TestResourceBackoffHTTPPostgres/H08_pre_eagain_client (0.01s)\n')
                     elif argv[0] == 'go' and argv[1] in ('build', 'test'): Path(argv[argv.index('-o')+1]).touch()
                     elif argv[:2] == ['go', 'clean']: pass
                     elif '-test.list=.' in argv: kwargs['stdout'].write('\n'.join(names))
@@ -468,7 +482,13 @@ class SelectionTests(NativeRunnerSimulation):
                 binaries, stages = [], []
 
                 def command(argv, log, **kwargs):
-                    if argv[0] == 'python3':
+                    if argv[-1] == '17-http':
+                        self.assertEqual(behavior, 'runtime')
+                        Path(argv[-2]).touch()
+                    elif Path(argv[0]).name == 'format17-http':
+                        self.assertIn('clean', stages)
+                        kwargs['stdout'].write('--- PASS: TestResourceBackoffHTTPPostgres/H08_pre_eagain_client (0.01s)\n')
+                    elif argv[0] == 'python3':
                         self.assertEqual(behavior, 'service_free')
                     elif argv[:2] == ['go', 'list']:
                         kwargs['stdout'].write('\n'.join(packages) + '\n')
@@ -527,7 +547,7 @@ class SelectionTests(NativeRunnerSimulation):
                 if argv[0] == 'python3': return 1
                 if argv[:2] == ['go','list']: kwargs['stdout'].write('\n'.join(PACKAGES)+'\n')
                 elif argv[:2] == ['go','test']: Path(argv[argv.index('-o')+1]).touch()
-                elif '-test.list=.' in argv: kwargs['stdout'].write('TestLocal\nTestPostgresConsumerGoalsCommands\nTestPostgresProjectCommands\nTestPostgresResourceBackoffMigrationCommands\n')
+                elif '-test.list=.' in argv: kwargs['stdout'].write('TestLocal\nTestPostgresConsumerExactWaitCommands\nTestPostgresProjectCommands\nTestPostgresOfflineMigrationCommands\n')
                 elif argv[:3] == ['go','tool','test2json']: kwargs['stdout'].write(json.dumps({'Test':'TestLocal','Action':'pass'})+'\n')
                 return 0
             with patch.dict(os.environ, ROOT=tmp, OUTBOX=tmp), patch.object(verify,'execute',side_effect=command):
@@ -548,7 +568,7 @@ class SelectionTests(NativeRunnerSimulation):
                         if phase=='compile': return 1
                         Path(argv[argv.index('-o')+1]).touch()
                     elif argv[:2]==['go','clean']: pass
-                    elif '-test.list=.' in argv: kwargs['stdout'].write('TestLocal\nTestPostgresConsumerGoalsCommands\nTestPostgresProjectCommands\nTestPostgresResourceBackoffMigrationCommands\n')
+                    elif '-test.list=.' in argv: kwargs['stdout'].write('TestLocal\nTestPostgresConsumerExactWaitCommands\nTestPostgresProjectCommands\nTestPostgresOfflineMigrationCommands\n')
                     elif argv[:3]==['go','tool','test2json']: kwargs['stdout'].write(json.dumps({'Test':'TestLocal','Action':'fail'})+'\n')
                     elif phase=='launch': raise OSError('forced launch failure')
                     else: log.write('database startup failed\n'); return 1

@@ -155,7 +155,11 @@ func TestProjectNativeWriterAdmission(t *testing.T) {
 			for name, write := range writers {
 				t.Run(id+"/"+name, func(t *testing.T) {
 					before := schedulerSnapshot(t, ctx, db)
-					require.ErrorIs(t, write(), jobdb.ErrProjectNotFound)
+					expected := jobdb.ErrProjectNotFound
+					if name == "fail-goal" {
+						expected = jobdb.ErrJobGoalSemanticsUnsupported
+					}
+					require.ErrorIs(t, write(), expected)
 					require.Equal(t, before, schedulerSnapshot(t, ctx, db))
 				})
 			}
