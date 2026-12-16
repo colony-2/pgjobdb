@@ -175,9 +175,17 @@ func retirementPreparationsSQL(version int) string {
 	if version >= 11 {
 		receiptCheck = `(p.selected_goal_id IS NOT NULL AND p.receipt IS NULL)
 		 OR (p.receipt IS NOT NULL AND (jsonb_typeof(p.receipt) IS DISTINCT FROM 'object'
-		 OR p.receipt#>>'{jobKey,jobId}' IS DISTINCT FROM p.job_id
-		 OR p.receipt#>>'{jobKey,tenantId}' IS DISTINCT FROM p.tenant_id
-		 OR p.receipt->>'cellId' IS DISTINCT FROM p.cell_id))`
+		 OR NOT (
+		   (NOT (p.receipt ? 'JobKey' OR p.receipt ? 'CellID')
+		    AND p.receipt#>'{jobKey,jobId}' IS NOT DISTINCT FROM to_jsonb(p.job_id)
+		    AND p.receipt#>'{jobKey,tenantId}' IS NOT DISTINCT FROM to_jsonb(p.tenant_id)
+		    AND p.receipt->'cellId' IS NOT DISTINCT FROM to_jsonb(p.cell_id))
+		   OR
+		   (NOT (p.receipt ? 'jobKey' OR p.receipt ? 'cellId')
+		    AND p.receipt#>'{JobKey,jobId}' IS NOT DISTINCT FROM to_jsonb(p.job_id)
+		    AND p.receipt#>'{JobKey,tenantId}' IS NOT DISTINCT FROM to_jsonb(p.tenant_id)
+		    AND p.receipt->'CellID' IS NOT DISTINCT FROM to_jsonb(p.cell_id))
+		 )))`
 	}
 	return `SELECT jsonb_build_object('category',CASE WHEN NOT p.published THEN 'unpublished_preparation' ELSE 'invalid_publication' END,
 	 'tenantId',p.tenant_id,'jobId',p.job_id,'requestId',p.request_id,'priorJobId',p.prior_job_id)

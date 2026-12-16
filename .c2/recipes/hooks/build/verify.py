@@ -75,6 +75,7 @@ REQUIRED_RETIREMENT = {'TestRetirementInventoryCandidateFreeWait', 'TestRetireme
                        'TestRetirementInventoryRetainedSchedule', 'TestExactWaitRedactsBeforePagination',
                        'TestOfflineRetirementCommitRecovery', 'TestOfflineRetirementInvalidatesNoWriteGap',
                        'TestOfflineRetirementSeededTwoHop',
+                       'TestRetirementPublicationReceiptIdentity',
                        'TestLeaseEventsAttributionAndExactJobIsolation'}
 ARCHIVE_LAYOUTS = ('plain', 'direct_project', 'migrated_project')
 REQUIRED_ARCHIVE_CHILDREN = {parent: ARCHIVE_LAYOUTS for parent in REQUIRED_ARCHIVE_INSTALLER}
