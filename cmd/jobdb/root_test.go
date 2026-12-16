@@ -59,6 +59,20 @@ func TestConsumerGoalsCommandTree(t *testing.T) {
 	require.NotContains(t, output, "\n  goals ")
 }
 
+func TestDirectMigrationCommandsRemoved(t *testing.T) {
+	t.Setenv("JOBDB_POSTGRES_DSN", "")
+	for _, args := range [][]string{{"direct", "--help"}, {"completion", "bash"}, {"__complete", "direct", ""}} {
+		output, err := executeRoot(t, args...)
+		require.NoError(t, err, "%v", args)
+		require.NotContains(t, output, "check-migrate")
+		require.NotContains(t, output, "direct migrate")
+	}
+	for _, command := range []string{"check-migrate", "migrate"} {
+		_, err := executeRoot(t, "direct", command)
+		require.ErrorContains(t, err, "unknown command")
+	}
+}
+
 func TestConsumerGoalsRejectBeforeHTTP(t *testing.T) {
 	var requests atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests.Add(1); w.WriteHeader(500) }))

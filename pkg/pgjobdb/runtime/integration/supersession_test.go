@@ -13,8 +13,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -608,24 +606,7 @@ func TestPostgresSupersessionConcurrentWriters(t *testing.T) {
 
 func TestSupersessionFormat18Compatibility(t *testing.T) {
 	newDatabase := databaseDSNFactory(t, os.Getenv("PGJOBDB_SUPERSESSION_TEST_DSN"), nil)
-	binaries := map[string]string{}
-	for _, version := range []string{"17", "18"} {
-		path := os.Getenv("PGJOBDB_TEST_FORMAT" + version + "_FIXTURE")
-		if path == "" {
-			_, source, _, ok := runtime.Caller(0)
-			require.True(t, ok)
-			root := filepath.Clean(filepath.Join(filepath.Dir(source), "../../../.."))
-			builder := filepath.Join(root, "pkg/pgjobdb/installer/testdata/build_format14_fixture.py")
-			path = filepath.Join(t.TempDir(), "format"+version)
-			command := exec.Command("python3", builder, path, version)
-			command.Dir = root
-			output, err := command.CombinedOutput()
-			require.NoError(t, err, string(output))
-			t.Log(string(output))
-		}
-		binaries[version] = path
-	}
-	for _, layout := range []string{"fresh", "frozen18", "migrated17"} {
+	for _, layout := range []string{"fresh", "optional"} {
 		t.Run(layout, func(t *testing.T) {
 			ctx := celltest.Context(context.Background())
 			admin := projectfixture.Context(ctx)
@@ -659,27 +640,16 @@ func TestSupersessionFormat18Compatibility(t *testing.T) {
 				require.NoError(t, backend.RescheduleJobWithLeaseByID(ctx, job.JobKey, lease.LeaseID(), "fresh-worker", jobdb.RescheduleExecutionRequest{NextRoute: route}))
 				return
 			}
-			runFrozen := func(version, test string) {
-				t.Helper()
-				cmd := exec.Command(binaries[version], "-test.v", "-test.run=^"+test+"$")
-				cmd.Env = append(os.Environ(), "FIXTURE_DSN="+dsn, "FIXTURE_ARTIFACT_STORE="+artifacts)
-				output, err := cmd.CombinedOutput()
-				t.Log(string(output))
-				require.NoError(t, err)
-				require.Contains(t, string(output), "--- PASS: "+test)
-			}
-			if layout == "frozen18" {
-				runFrozen("18", "TestSeedFrozenSupersessionFixture")
-			} else {
-				runFrozen("17", "TestSeedFrozenSupersessionFixture")
-				runFrozen("18", "TestMigrateFrozenSupersessionFixture")
-			}
+			_, err = projects.Initialize(admin, db, projectfixture.Participants, io.Discard)
+			require.NoError(t, err)
+			_, err = projects.NewControl(db, nil).CreateProject(admin, jobdb.CreateProjectRequest{Name: "c2", RequestID: "current-format"})
+			require.NoError(t, err)
 			readAll := func() map[string]string {
 				t.Helper()
 				snapshot := schedulerSnapshot(t, ctx, db)
 				for _, table := range []string{"jobdb_project_catalog", "jobdb_chapter_stories", "jobdb_chapter_chapters", "jobdb_chapter_artifacts"} {
 					var value string
-					require.NoError(t, db.QueryRowContext(ctx, `SELECT jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text)::text FROM public.`+table+` r`).Scan(&value))
+					require.NoError(t, db.QueryRowContext(ctx, `SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text)::text, '') FROM public.`+table+` r`).Scan(&value))
 					snapshot[table] = value
 				}
 				return snapshot
@@ -706,23 +676,6 @@ func TestSupersessionFormat18Compatibility(t *testing.T) {
 			require.NoError(t, err)
 			defer backend.Close(ctx)
 			require.True(t, backend.SupportsJobSupersession())
-			key := jobdb.JobKey{TenantId: "c2", JobId: "historical-source"}
-			chapter, err := backend.GetChapter(ctx, jobdb.ChapterRef{JobKey: key})
-			require.NoError(t, err)
-			require.Len(t, chapter.Artifacts, 1)
-			reader, err := backend.OpenArtifact(ctx, jobdb.ArtifactRef{JobKey: key, Name: "seed.bin", Digest: chapter.Artifacts[0].Digest})
-			require.NoError(t, err)
-			stream, err := reader.Open()
-			require.NoError(t, err)
-			defer stream.Close()
-			content, err := io.ReadAll(stream)
-			require.NoError(t, err)
-			require.Equal(t, []byte{0, 1, 127, 255}, content)
-			client, _ := (&supersessionFixture{t: t, runtime: backend}).httpClient("", false, false)
-			request := supersessionRequest("first-after-enablement", "historical-predecessor")
-			handle, err := client.SubmitJob(ctx, request)
-			require.NoError(t, err)
-			require.Equal(t, jobdb.SupersedeCancelled, handle.SupersedeOutcome.Status)
 		})
 	}
 }

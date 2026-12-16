@@ -6,17 +6,10 @@ import (
 	"fmt"
 )
 
-func validateCellConfiguration(ctx context.Context, tx *sql.Tx, version int) error {
-	var exists, certificate bool
-	if err := tx.QueryRowContext(ctx, `SELECT to_regclass('pgjobdb.cell_configuration') IS NOT NULL,
- to_regclass('pgjobdb.project_cell_configuration_upgrade') IS NOT NULL`).Scan(&exists, &certificate); err != nil {
+func validateCellConfiguration(ctx context.Context, tx *sql.Tx) error {
+	var exists bool
+	if err := tx.QueryRowContext(ctx, `SELECT pg_catalog.to_regclass('pgjobdb.cell_configuration') IS NOT NULL`).Scan(&exists); err != nil {
 		return err
-	}
-	if version < retainedFormat {
-		if exists || certificate {
-			return fmt.Errorf("pgjobdb: unexpected cell configuration definitions in format %d", version)
-		}
-		return nil
 	}
 	if !exists {
 		return fmt.Errorf("pgjobdb: missing cell configuration storage")

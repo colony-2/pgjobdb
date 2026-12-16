@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/colony-2/pgjobdb/pkg/pgjobdb"
-	"github.com/colony-2/pgjobdb/pkg/pgjobdb/installer"
 	"github.com/stretchr/testify/require"
 )
 
@@ -112,31 +111,5 @@ func TestLastLeaseUpdatedAtMutations(t *testing.T) {
 		require.NoError(t, db.QueryRowContext(ctx, `SELECT lease_expires_at FROM pgjobdb.jobs WHERE job_id='task'`).Scan(&expiry))
 		expiry = expiry.UTC()
 		assertList(db, "task", &handoff, &expiry, false)
-	})
-}
-
-func TestLastLeaseUpdatedAtRejectsUnsupported(t *testing.T) {
-	withBareDatabase(t, func(ctx context.Context, db *sql.DB) {
-		_, err := db.ExecContext(ctx, format13)
-		require.NoError(t, err)
-		installer := installer.Installer{DB: db}
-		for _, test := range []struct{ change, undo, diagnostic string }{
-			{`ALTER TABLE pgjobdb.jobs ADD COLUMN last_lease_updated_at TIMESTAMPTZ`, `ALTER TABLE pgjobdb.jobs DROP COLUMN last_lease_updated_at`, "unexpected lease activity columns"},
-			{`ALTER FUNCTION pgjobdb.claim_append(text,text,text,text,double precision) RENAME TO broken_claim`, `ALTER FUNCTION pgjobdb.broken_claim(text,text,text,text,double precision) RENAME TO claim_append`, "missing lease definition"},
-		} {
-			_, err = db.ExecContext(ctx, test.change)
-			require.NoError(t, err)
-			_, err = installer.Preflight(ctx)
-			require.ErrorContains(t, err, test.diagnostic)
-			_, err = installer.ApplyWithReport(ctx, nil)
-			require.ErrorContains(t, err, "explicit offline migration")
-			_, err = installer.MigrateWithReport(ctx, nil)
-			require.ErrorContains(t, err, test.diagnostic)
-			var version int
-			require.NoError(t, db.QueryRowContext(ctx, `SELECT format_version FROM pgjobdb.installation`).Scan(&version))
-			require.Equal(t, 13, version)
-			_, err = db.ExecContext(ctx, test.undo)
-			require.NoError(t, err)
-		}
 	})
 }

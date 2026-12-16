@@ -25,12 +25,11 @@ projects, exact retained receipts after reopen, and fail-closed admission when
 the derived projection is missing, stale or altered.
 The harness copies consumer-only fixture adapters and public project test cases
 from this checkout into its isolated module; production code is linked exclusively
-from the verified published dependency graph. It converts authentic format 11 and inspects the migrated
-protected record through all three readers after reopening.
+from the verified published dependency graph. It uses only initialized current-format storage.
 
 Missing publications, changed selections, origin/checksum/linked identity mismatch,
 required startup/SQL errors, absent transport groups, failed behavior or any skip
-fail acceptance. The output keeps the actual consumer source, historical fixture,
+fail acceptance. The output keeps the actual consumer source,
 module files, acquisition/selection/identity receipts and command/behavior logs.
 `acceptance.json` is created only after every check passes. Existing success output
 is removed before a new attempt.
@@ -49,6 +48,5 @@ activation.
 For candidate compilation, call `accept.prepare_harness(source, scratch)` from
 Python with `source` pointing at this directory, then compile its generated
 `*_test.go` files with `go test -tags=published_goals -c` from the candidate module.
-Run that binary unprivileged with `GOALS_HISTORY_FIXTURE` pointing at the authentic
-format-11 fixture and `PGJOBDB_TEST_CLI` pointing at the candidate-built command.
+Run that binary unprivileged with `PGJOBDB_TEST_CLI` pointing at the candidate-built command.
 This source-linked check is preparatory evidence only.

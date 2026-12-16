@@ -2,32 +2,11 @@ package projectstorage
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 )
 
 type GoalRetirementSource struct {
 	receipt, schedulerCertificate, cellCertificate, structure string
-}
-
-func ReadGoalRetirementSource(ctx context.Context, tx *sql.Tx) (*GoalRetirementSource, error) {
-	var present bool
-	if err := tx.QueryRowContext(ctx, `SELECT to_regclass('pgjobdb.project_installation') IS NOT NULL`).Scan(&present); err != nil || !present {
-		return nil, err
-	}
-	if err := Verify(ctx, tx); err != nil {
-		return nil, err
-	}
-	_, payload, err := readReceipt(ctx, tx)
-	if err != nil {
-		return nil, err
-	}
-	source, err := recordedRetirementInputs(ctx, tx, payload)
-	if err != nil {
-		return nil, err
-	}
-	source.structure, err = structure(ctx, tx, cellConfigurationFormat)
-	return &source, err
 }
 
 func recordedRetirementInputs(ctx context.Context, q Queryer, payload []byte) (GoalRetirementSource, error) {
@@ -54,28 +33,6 @@ func recordedRetirementInputs(ctx context.Context, q Queryer, payload []byte) (G
 func (source GoalRetirementSource) binding(target string) string {
 	return Digest([]byte(fmt.Sprintf("project-goal-retirement/v1\n17\n18\n%s\n%s\n%s\n%s\n%s\n",
 		source.receipt, source.schedulerCertificate, source.cellCertificate, source.structure, target)))
-}
-
-func (source GoalRetirementSource) Certify(ctx context.Context, tx *sql.Tx) error {
-	if err := VerifyTargetGuards(ctx, tx, goalRetirementFormat); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `CREATE TABLE pgjobdb.project_goal_retirement_upgrade (
- singleton SMALLINT PRIMARY KEY CHECK(singleton=1),
- source_format INTEGER NOT NULL CHECK(source_format=17),
- target_format INTEGER NOT NULL CHECK(target_format=18),
- source_receipt TEXT NOT NULL, source_scheduler_certificate TEXT NOT NULL,
- source_cell_certificate TEXT NOT NULL, source_structure TEXT NOT NULL,
- target_structure TEXT NOT NULL, binding TEXT NOT NULL)`); err != nil {
-		return err
-	}
-	target, err := structure(ctx, tx, goalRetirementFormat)
-	if err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO pgjobdb.project_goal_retirement_upgrade VALUES(1,17,18,$1,$2,$3,$4,$5,$6)`,
-		source.receipt, source.schedulerCertificate, source.cellCertificate, source.structure, target, source.binding(target))
-	return err
 }
 
 func verifyGoalRetirementBinding(ctx context.Context, q Queryer, receipt Receipt, payload []byte) error {

@@ -98,7 +98,7 @@ sequence:
 outputs:
   api_version: c2.build-hook/v1
   status: ${{ sequence.report.outputs.stdout }}
-  summary: Native PostgreSQL durable supersession, cell configuration, retire/restore, scoped tenant/project HTTP, historical migrations and rollback, runtime/CLI, and existing regressions; inspect verification.md and per-test outcomes in behavior logs and JSON.
+  summary: Native PostgreSQL requires TestPostgresFormat18FreshInitializeAndRun, current-format reopen, no-write refusals (including dependency-free casts), guarded project maintenance, supersession, and runtime/CLI regressions. See verification.md and the per-test outcomes.
   artifact_refs:
     service_free.json: ${{ sequence.service_free.artifacts['service_free.json'] }}
     service_free.log: ${{ sequence.service_free.artifacts['service_free.log'] }}

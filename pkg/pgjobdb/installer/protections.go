@@ -9,17 +9,8 @@ import (
 	"slices"
 )
 
-// These read-only catalog expectations were captured from the authentic 9–12
-// schemas and fresh format 13. Tests exercise every baseline against them.
-// Checking names alone permits a CHECK(true), misbound trigger, no-op function,
-// or unique index over the wrong keys to silently remove runtime guarantees.
-// Extra application objects are allowed; every owned protection must match.
-//
-//go:embed protections.json
-var protectionContracts []byte
-
 //go:embed format18_protections.json
-var retirementProtections []byte
+var format18Protections []byte
 
 // Use qualified deparsing, independent of the caller's search_path. PostgreSQL
 // supplies canonical expressions including casts, collations and predicates.
@@ -49,34 +40,13 @@ SELECT jsonb_object_agg(key, value) FROM (
  WHERE n.nspname='pgjobdb' AND r.relname='jobs_with_status' AND r.relkind='v' AND r.reloptions IS NULL
 ) protections`
 
-func statusViewDigest(version int) string {
-	switch {
-	case version >= leaseActivityFormat:
-		return "0b9465b8eb447f695c811867cc7110d4367ac8134a9c66f40dd05cdedaffedcf"
-	case version >= crashBudgetFormat:
-		return "af768ccafbd7030c68a99f77f90020385529caf4234cb0111283f28eeb6162eb"
-	default:
-		return "61f2e8d00819a1b82d9c65006c84617dc7226425b8b99608c56b5aacd2557ab7"
-	}
-}
+const statusViewDigest = "0b9465b8eb447f695c811867cc7110d4367ac8134a9c66f40dd05cdedaffedcf"
 
-func validateProtections(ctx context.Context, tx *sql.Tx, version int) error {
-	var contracts map[string]map[string]json.RawMessage
-	if err := json.Unmarshal(protectionContracts, &contracts); err != nil {
+func validateProtections(ctx context.Context, tx *sql.Tx) error {
+	const version = FormatVersion
+	var expected map[string]json.RawMessage
+	if err := json.Unmarshal(format18Protections, &expected); err != nil {
 		return fmt.Errorf("pgjobdb: invalid protection contract: %w", err)
-	}
-	key := "historical"
-	if version >= 13 && version <= FormatVersion {
-		key = "retained"
-	}
-	expected := contracts[key]
-	if version == FormatVersion {
-		if err := json.Unmarshal(retirementProtections, &expected); err != nil {
-			return fmt.Errorf("pgjobdb: invalid job-only protection contract: %w", err)
-		}
-	}
-	if len(expected) == 0 {
-		return fmt.Errorf("pgjobdb: missing protection contract for format %d", version)
 	}
 	// Restore the caller's path even on rejection. A failed catalog query aborts
 	// this transaction, which the caller rolls back without installation writes.
@@ -99,7 +69,7 @@ func validateProtections(ctx context.Context, tx *sql.Tx, version int) error {
 		return err
 	}
 	var statusView string
-	if err := json.Unmarshal(actual["view/jobs_with_status"], &statusView); err != nil || statusView != statusViewDigest(version) {
+	if err := json.Unmarshal(actual["view/jobs_with_status"], &statusView); err != nil || statusView != statusViewDigest {
 		return fmt.Errorf("pgjobdb: missing or altered status view pgjobdb.jobs_with_status in format %d", version)
 	}
 	objects := make([]string, 0, len(expected))

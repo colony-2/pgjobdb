@@ -36,7 +36,7 @@ REQUIRED_CONSUMER = {'TestConsumerConstructorCapabilities', 'TestConsumerHTTPRet
                      'TestPostgresSupersessionReplay', 'TestSupersessionServingRole',
                      'TestPostgresSupersessionLinkedCancellation', 'TestPostgresSupersessionConcurrentWriters'}
 REQUIRED_SUPERSESSION_CHILDREN = {
-    'TestSupersessionFormat18Compatibility': ('fresh', 'frozen18', 'migrated17'),
+    'TestSupersessionFormat18Compatibility': ('fresh', 'optional'),
     'TestSupersessionServingRole': (
         'fresh_provisioning_rolls_back', 'owner_rejected', 'restricted_login', 'restricted_login/inherited_marker_writer',
         'restricted_login/role_switch_marker_writer', 'restricted_login/guard_override',
@@ -57,28 +57,16 @@ REQUIRED_GOALS = {'TestFormat18ExactJobLifecycle', 'TestExactJobIndependentCommi
                   'TestIndependentHistoryBoundaries', 'TestPostgresInitialHistoryRollback',
                   'TestLastLeaseUpdatedAtHTTP', 'TestAppendActivitySurvivesChapterWriteFailure',
                   'TestStartOrAppendConformance'}
-REQUIRED_INSTALLER = {'TestGoalConversionHistoricalFormats', 'TestGoalConversionRollback',
-                      'TestGoalConversionAuthoritativeReport', 'TestGoalConversionRejectsCorruption',
-                      'TestGoalConversionLostCommitAcknowledgement', 'TestGoalConversionStartupReport',
-                      'TestGoalConversionOriginTie', 'TestRetainedGoalVerifyContract', 'TestRetainedGoalRejectsDamagedMirror',
-                      'TestRetainedGoalProtectionDefinitions', 'TestGoalConversionRejectsAlteredProtections',
-                      'TestLastLeaseUpdatedAtMutations', 'TestLastLeaseUpdatedAtRejectsUnsupported',
-                      'TestLastLeaseUpdatedAtUpgrade', 'TestLeaseDefinitionDriftRejected', 'TestStatusViewDriftRejected',
-                      'TestNativeGetJobKeepsArchivedFields', 'TestNativeClientPayloadPresenceSurvivesRoutesAndArchive'}
+REQUIRED_INSTALLER = {"TestRetainedGoalProtectionDefinitions", "TestStatusViewDriftRejected",
+                      "TestLastLeaseUpdatedAtMutations", "TestLeaseEventsAttributionAndExactJobIsolation",
+                      "TestNativeGetJobKeepsArchivedFields", "TestNativeClientPayloadPresenceSurvivesRoutesAndArchive"}
+REQUIRED_FORMAT18 = {"TestPostgresFormat18FreshInitializeAndRun", "TestPostgresFormat18ReopenWithoutWrites",
+                     "TestPostgresFormat18RejectInvalidWithoutWrites", "TestPostgresFormat18RejectStandaloneCastWithoutWrites"}
 REQUIRED_CELL_RUNTIME = {'TestPostgresCellConformance', 'TestPostgresCellRestoreConformance',
                          'TestPostgresCellLifecycleHTTP', 'TestPostgresCellLifecycleGuards',
                          'TestPostgresCellHistoricalArchiveMarker', 'TestCellSelectionBeforePaginationAndAcquisition',
                          'TestNativeSchedulerAdapterReadsArchivedTask'}
-REQUIRED_ARCHIVE_INSTALLER = {'TestPostgresCellArchiveMigration', 'TestPostgresCellArchiveMigrationRollback', 'TestLastLeaseUpdatedAtFormat15'}
 INSTALLER = PREFIX + 'pkg/pgjobdb/installer'
-REQUIRED_RETIREMENT = {'TestRetirementInventoryCandidateFreeWait', 'TestRetirementInventoryExactWaitDependencies',
-                       'TestRetirementInventoryRetainedSchedule', 'TestExactWaitRedactsBeforePagination',
-                       'TestOfflineRetirementCommitRecovery', 'TestOfflineRetirementInvalidatesNoWriteGap',
-                       'TestOfflineRetirementSeededTwoHop',
-                       'TestRetirementPublicationReceiptIdentity',
-                       'TestLeaseEventsAttributionAndExactJobIsolation'}
-ARCHIVE_LAYOUTS = ('plain', 'direct_project', 'migrated_project')
-REQUIRED_ARCHIVE_CHILDREN = {parent: ARCHIVE_LAYOUTS for parent in REQUIRED_ARCHIVE_INSTALLER}
 HTTP_LIFECYCLE_CASES = (
     'retire_and_restore', 'work_eligibility', 'historical_marker', 'pagination_and_scope',
     'strong_preconditions/restore_body', 'strong_preconditions/active_restore_stale_tag',
@@ -109,19 +97,11 @@ REQUIRED_LIFECYCLE_CHILDREN = {
         'initialize_restricted_login', 'enable_supersession', 'direct_cell_restore', 'serve_cell_restore',
     ),
 }
-REQUIRED_LEASE_CHILDREN = {
-    'TestLeaseDefinitionDriftRejected': tuple(
-        f'{version}/{case}' for version in (15, 16, 17) for case in ('strict-renewal', 'fixed-clock')
-    ),
-    'TestStatusViewDriftRejected': ('9', '13', '14', '15', '16', '17'),
-}
 REQUIRED_CELL_CONFIGURATION_INSTALLER = {
     'TestPostgresCellConfigurationFreshInstall': (
         'scheduler', 'project', 'reject_missing_store_or_guard/table',
         'reject_missing_store_or_guard/constraint', 'reject_missing_store_or_guard/guard',
     ),
-    'TestPostgresCellConfigurationUpgrade16': ARCHIVE_LAYOUTS + ('disabled_guards', 'partial_target_schema'),
-    'TestPostgresCellConfigurationUpgrade16Rollback': ARCHIVE_LAYOUTS,
 }
 CONFIG_TRANSPORTS = ('direct', 'consumer/tenant', 'consumer/project', 'consumer_options/tenant', 'consumer_options/project')
 CONFIG_CONFORMANCE_CASES = (
@@ -142,19 +122,8 @@ REQUIRED_CELL_CONFIGURATION_RUNTIME = {
 }
 REQUIRED_RESOURCE = {'TestResourceBackoffConformance', 'TestResourceBackoffPostgresBoundaries', 'TestResourceBackoffHTTPPostgres', 'TestResourceBackoffPostgresProcessRestart', 'TestResourceBackoffInstalledProtections', 'TestResourceBackoffDefaultAssignments', 'TestResourceBackoffWorkflowPostgres'}
 REQUIRED_RESOURCE_CHILDREN = {'B13b_guarded_clear', 'B05_B10_atomic_validation', 'B06a_late_duplicate', 'B17_retained_after_cancel', 'B11a_zero_credit_deadline_job_target', 'B07_competing_transitions', 'B09_append_gate_B13a_parent_not_refilled', 'B04_tenant_job_and_attempt_isolation', 'B13a_B13c_ordinary_reset_and_renew', 'B07a_single_reclaim', 'B05a_transaction_rollback', 'B11a_zero_credit_deadline_job_poll', 'B08_reopen', 'B11_zero_credit_engine_timeout_external_true', 'B09b_deadline_keeps_resource_gate', 'B04_B04a_retained_sequences', 'B13_countdown_boundary', 'B11a_zero_credit_deadline_task_poll', 'B15a_S02_snapshot', 'B03f_policy_binding', 'B11_zero_credit_engine_timeout_external_false', 'B09_task_completion_gate', 'B11a_zero_credit_deadline_task_target', 'B09_B09b_independent_gate', 'B07_barrier', 'B11a_ordinary_completion_after_due', 'B07a_task_poll_target_completion_append_reclaim', 'B09a_ordinary_join_alternative', 'B06_exact_receipt'}
-REQUIRED_RESOURCE_INSTALLER = {'TestPostgresResourceBackoffMigrationFormat13', 'TestPostgresResourceBackoffMigrationRollback', 'TestPostgresResourceBackoffMigrationPreservesProjects', 'TestPostgresResourceBackoffMigrationDefaultSerialization', 'TestPostgresResourceBackoffMigrationRejectsInvalidCrashData'}
-FROZEN_INSTALLER = REQUIRED_RESOURCE_INSTALLER | REQUIRED_ARCHIVE_INSTALLER | {
-    'TestGoalConversionHistoricalFormats', 'TestGoalConversionRollback',
-    'TestGoalConversionAuthoritativeReport', 'TestGoalConversionRejectsCorruption',
-    'TestGoalConversionLostCommitAcknowledgement', 'TestGoalConversionStartupReport',
-    'TestGoalConversionOriginTie', 'TestRetainedGoalVerifyContract', 'TestRetainedGoalRejectsDamagedMirror',
-    'TestRetainedGoalProtectionDefinitions', 'TestGoalConversionRejectsAlteredProtections',
-    'TestLastLeaseUpdatedAtUpgrade', 'TestLastLeaseUpdatedAtRejectsUnsupported',
-    'TestLeaseDefinitionDriftRejected', 'TestStatusViewDriftRejected',
-    'TestPostgresCellConfigurationUpgrade16', 'TestPostgresCellConfigurationUpgrade16Rollback',
-    'TestPriorPrimaryGoalPreparationsPreserved', 'TestSubmissionFormat12Upgrade',
-}
-REQUIRED_FORMAT14_REGRESSIONS = {
+REQUIRED_NATIVE_REGRESSIONS = {
+    'TestPostgresFormat18RejectStandaloneCastWithoutWrites': ('raw_bootstrap', 'installer_apply', 'public_initialize'),
     'TestRetainedGoalProtectionDefinitions': ('project_search_path',),
     'TestTenantConfiguration': ('reopen_and_connection_ownership',),
     'TestResourceBackoffHTTPPostgres': ('goal_free_submission_response',) + tuple(
@@ -165,12 +134,8 @@ REQUIRED_FORMAT14_REGRESSIONS = {
         'acknowledged_local', 'acknowledged_external', 'failed_before_commit_unselected', 'lost_after_commit',
         'cancel_resumed_wait',
     ),
-    'TestPostgresResourceBackoffMigrationRejectsInvalidCrashData': (
-        'missing_threshold', 'null_threshold', 'zero_threshold', 'negative_threshold',
-        'negative_active_count', 'negative_archived_count',
-    ),
 }
-REQUIRED_COMMAND = {'TestPostgresConsumerExactWaitCommands', 'TestPostgresProjectCommands', 'TestPostgresOfflineMigrationCommands'}
+REQUIRED_COMMAND = {'TestPostgresConsumerExactWaitCommands', 'TestPostgresProjectCommands'}
 TASK_DELEGATION_PACKAGE = INTEGRATION + '/internal/jobdbtest'
 REQUIRED_TASK_DELEGATION = {'TestPostgresTaskDelegation'}
 ENGINE_CONFORMANCE_PACKAGE = INTEGRATION + '/internal/jobdbtest/engineconformance'
@@ -206,16 +171,16 @@ def select_tests(package, names, behavior):
         raise ValueError('missing PostgreSQL task delegation tests')
     if package == ENGINE_CONFORMANCE_PACKAGE and not REQUIRED_RETRY_HISTORY.issubset(tests):
         raise ValueError('missing PostgreSQL retry history tests')
-    if package == INSTALLER and not (REQUIRED_INSTALLER | REQUIRED_RESOURCE_INSTALLER | REQUIRED_ARCHIVE_INSTALLER | REQUIRED_RETIREMENT | FROZEN_INSTALLER | REQUIRED_CELL_CONFIGURATION_INSTALLER.keys()).issubset(tests):
-        raise ValueError('missing required historical conversion/report tests')
+    if package == INSTALLER and not (REQUIRED_INSTALLER | REQUIRED_CELL_CONFIGURATION_INSTALLER.keys()).issubset(tests):
+        raise ValueError('missing required format-18 installer tests')
     if package == PROJECTS and not REQUIRED_PROJECTS.issubset(tests):
         raise ValueError('missing required PostgreSQL project tests')
     if package == COMMAND:
         if not REQUIRED_COMMAND.issubset(tests): raise ValueError('missing PostgreSQL command tests')
-        database = [n for n in tests if n.startswith(('TestPostgresConsumerExactWait', 'TestPostgresProject', 'TestPostgresOfflineMigration'))]
+        database = [n for n in tests if n.startswith(('TestPostgresConsumerExactWait', 'TestPostgresProject'))]
         return database if behavior == 'runtime' else [n for n in tests if n not in database]
     if package == INTEGRATION:
-        if not (REQUIRED_CONSUMER | REQUIRED_GOALS | REQUIRED_PROJECT_RUNTIME | REQUIRED_RESOURCE | REQUIRED_CELL_RUNTIME | REQUIRED_CELL_CONFIGURATION_RUNTIME.keys()).issubset(tests): raise ValueError('missing focused consumer tests')
+        if not (REQUIRED_FORMAT18 | REQUIRED_CONSUMER | REQUIRED_GOALS | REQUIRED_PROJECT_RUNTIME | REQUIRED_RESOURCE | REQUIRED_CELL_RUNTIME | REQUIRED_CELL_CONFIGURATION_RUNTIME.keys()).issubset(tests): raise ValueError('missing focused consumer tests')
         conformance = [n for n in tests if 'Conformance' in n]
         if not conformance: raise ValueError('empty conformance test selection')
         return conformance if behavior == 'conformance' else [n for n in tests if n not in conformance]
@@ -230,7 +195,7 @@ def validate_outcomes(events, chosen):
         missing_children = expected - set(outcomes)
         if missing_children:
             raise ValueError('missing required resource cases: ' + ', '.join(sorted(missing_children)))
-    required_regressions = {parent + '/' + child for parent, children in (REQUIRED_FORMAT14_REGRESSIONS | REQUIRED_ARCHIVE_CHILDREN | REQUIRED_LIFECYCLE_CHILDREN | REQUIRED_LEASE_CHILDREN | REQUIRED_CELL_CONFIGURATION_INSTALLER | REQUIRED_CELL_CONFIGURATION_RUNTIME | REQUIRED_SUPERSESSION_CHILDREN).items()
+    required_regressions = {parent + '/' + child for parent, children in (REQUIRED_NATIVE_REGRESSIONS | REQUIRED_LIFECYCLE_CHILDREN | REQUIRED_CELL_CONFIGURATION_INSTALLER | REQUIRED_CELL_CONFIGURATION_RUNTIME | REQUIRED_SUPERSESSION_CHILDREN).items()
                             if parent in chosen for child in children}
     missing = (set(chosen) | required_regressions) - set(outcomes)
     if missing: raise ValueError('missing required test outcomes: ' + ', '.join(sorted(missing)))
@@ -421,20 +386,6 @@ def run(behavior):
                         if execute(checker_tests,log,cwd=testhome,env=testenv,**drop): failed=True
                 result['tests'] = {}
                 result['test_exit_codes'] = {}
-                if behavior == 'installer':
-                    for version in (14, 15, 16, 17):
-                        historical = scratch / f'format{version}-fixture'
-                        cmd = [sys.executable, str(root / 'pkg/pgjobdb/installer/testdata/build_format14_fixture.py'), str(historical), str(version)]
-                        result['commands'].append(cmd)
-                        if execute(cmd, log, cwd=root, env=buildenv) or not historical.is_file():
-                            raise RuntimeError(f'format-{version} fixture builder compilation prerequisite failed')
-                        testenv[f'PGJOBDB_TEST_FORMAT{version}_FIXTURE'] = str(historical)
-                    producer = scratch / 'format13'
-                    cmd = ['go', 'build', '-mod=readonly', '-o', str(producer), '.']
-                    result['commands'].append(cmd)
-                    if execute(cmd, log, cwd=root / 'scripts/testdata/pgjobdb-format13', env=buildenv) or not producer.is_file():
-                        raise RuntimeError('format-13 fixture builder compilation prerequisite failed')
-                    testenv['PGJOBDB_TEST_FORMAT13'] = str(producer)
                 if behavior == 'runtime' and COMMAND in packages:
                     cli = scratch / 'pgjobdb-cli'
                     cmd = ['go', 'build', *goflags, '-o', str(cli), './cmd/jobdb']
@@ -442,27 +393,6 @@ def run(behavior):
                     if execute(cmd, log, cwd=root, env=buildenv):
                         raise RuntimeError('production CLI compilation prerequisite failed')
                     testenv['PGJOBDB_TEST_CLI'] = str(cli)
-                frozen_http = None
-                if behavior == 'runtime' and INTEGRATION in packages:
-                    for version in (17, 18):
-                        historical = scratch / f'format{version}-supersession-fixture'
-                        cmd = [sys.executable, str(root / 'pkg/pgjobdb/installer/testdata/build_format14_fixture.py'), str(historical), str(version)]
-                        result['commands'].append(cmd)
-                        if execute(cmd, log, cwd=root, env=buildenv) or not historical.is_file():
-                            raise RuntimeError(f'format-{version} supersession fixture compilation prerequisite failed')
-                        testenv[f'PGJOBDB_TEST_FORMAT{version}_FIXTURE'] = str(historical)
-                    legacy = scratch / 'legacy-client'
-                    cmd = ['go', 'build', '-mod=readonly', '-o', str(legacy), '.']
-                    result['commands'].append(cmd)
-                    legacy_source = root / 'scripts/testdata/pgjobdb-legacy-client'
-                    if execute(cmd, log, cwd=legacy_source, env=buildenv) or not legacy.is_file():
-                        raise RuntimeError('pre-EAGAIN client compilation prerequisite failed')
-                    testenv['PGJOBDB_TEST_LEGACY_CLIENT'] = str(legacy)
-                    frozen_http = scratch / 'format17-http'
-                    cmd = [sys.executable, str(root / 'pkg/pgjobdb/installer/testdata/build_format14_fixture.py'), str(frozen_http), '17-http']
-                    result['commands'].append(cmd)
-                    if execute(cmd, log, cwd=root, env=buildenv) or not frozen_http.is_file():
-                        raise RuntimeError('format-17 HTTP fixture compilation prerequisite failed')
                 binaries = []
                 for i, package in enumerate(packages):
                     binary = scratch / ('test-' + str(i))
@@ -482,25 +412,7 @@ def run(behavior):
                 if execute(cmd, log, cwd=root, env=buildenv):
                     raise RuntimeError('private build and module cache cleanup failed')
                 record_scratch_space(result, log, scratch, 'before_native_tests')
-                if frozen_http:
-                    cmd = [str(frozen_http), '-test.v', '-test.count=1', '-test.run=^TestResourceBackoffHTTPPostgres$/^H08_pre_eagain_client$']
-                    result['commands'].append(cmd)
-                    with (scratch / 'historical-http.txt').open('w+') as output:
-                        code = execute(cmd, log, cwd=testhome, env=testenv, stdout=output, **drop)
-                        output.seek(0)
-                        raw = output.read()
-                    log.write(raw)
-                    result['frozen_format17_h08'] = 'passed' if not code and re.search(
-                        r'^\s*--- PASS: TestResourceBackoffHTTPPostgres/H08_pre_eagain_client \(', raw, re.MULTILINE) else 'failed'
-                    failed |= result['frozen_format17_h08'] != 'passed'
                 for package, binary in binaries:
-                    if behavior == 'installer' and package == INSTALLER:
-                        rehearsal = [sys.executable, str(root / '.c2/recipes/hooks/build/offline_rehearsal.py'),
-                                     str(scratch / 'offline'), str(binary), testenv['PGJOBDB_TEST_FORMAT17_FIXTURE']]
-                        result['commands'].append(rehearsal)
-                        proof = execute(rehearsal, log, cwd=testhome, env=testenv)
-                        result['offline_rehearsal'] = 'passed' if proof == 0 else 'failed'
-                        failed |= proof != 0
                     listcmd = [str(binary), '-test.list=.']
                     result['commands'].append(listcmd)
                     with (scratch / 'test-names.txt').open('w') as names_file:
@@ -513,16 +425,10 @@ def run(behavior):
                     result['test_exit_codes'][package] = []
                     # Bound each binary invocation independently. A large package
                     # must not spend its entire timeout before its final tests.
-                    groups = [(binary, chosen)]
-                    if behavior == 'installer' and package == INSTALLER:
-                        frozen = testenv['PGJOBDB_TEST_FORMAT17_FIXTURE']
-                        groups = [(binary, [name for name in chosen if name not in FROZEN_INSTALLER]),
-                                  (frozen, [name for name in chosen if name in FROZEN_INSTALLER])]
-                    batches = [(runner, tests[offset:offset + 20]) for runner, tests in groups
-                               for offset in range(0, len(tests), 20)]
-                    for runner, batch in batches:
+                    for offset in range(0, len(chosen), 20):
+                        batch = chosen[offset:offset + 20]
                         expr = '^(' + '|'.join(batch) + ')$'
-                        cmd = [str(runner), '-test.v=test2json', '-test.count=1', '-test.timeout=25m', '-test.run=' + expr]
+                        cmd = [str(binary), '-test.v=test2json', '-test.count=1', '-test.timeout=25m', '-test.run=' + expr]
                         result['commands'].append(cmd)
                         with (scratch / 'test-output.txt').open('w') as output:
                             code = execute(cmd, log, cwd=testhome, env=testenv, stdout=output, **drop)

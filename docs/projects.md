@@ -46,17 +46,12 @@ so its pool needs at least two connections. Failed preparation can leave empty
 infrastructure. Diagnose that partial state explicitly; do not repeatedly run the
 fresh initializer or delete historical storage to make it appear empty.
 
-## Adopt historical storage
+## Adopt an existing format-18 scheduler
 
 Back up first and keep every participant fenced through reconciliation and reopen.
-Convert supported scheduler formats 9–16 explicitly with
-`installer.Installer.MigrateWithReport` or [`jobdb direct migrate`](offline-format-17-upgrade.md),
-retaining the staged report and commit confirmation. If the source already has
-an installed catalog, migration preserves the catalog, admission projection and
-original installation receipt. It verifies the old guard contract before cutover
-and records the format-17 certification in the same transaction, retaining
-any historical scheduler certification. Skip
-project adoption below for an already installed catalog.
+Adoption requires a valid format-18 scheduler. If the database already has a
+valid project catalog, skip adoption and use the retained installation. pgjobdb
+does not provide a conversion path for unsupported scheduler storage.
 
 If all five shared tables are absent, explicitly prepare them:
 
@@ -105,12 +100,9 @@ recovery operation; this version does not recertify them automatically. Retain
 external inventory, artifact/provider namespaces, backups and catalog cursor keys.
 Source tests establish no deployment or fleet migration evidence.
 
-The receipt also binds scheduler definitions. A later scheduler schema upgrade
-must explicitly preserve the catalog, creation receipts and seals, reconcile the
-guard bindings and certify the new definitions under the participant fence.
-Replaying scheduler SQL or copying a new structure digest into the receipt is
-not a supported upgrade operation. Follow the [offline format 17 runbook](offline-format-17-upgrade.md);
-historical project installations keep the exact original receipt and receive a separate certificate.
+The receipt also binds scheduler definitions. Do not replay scheduler SQL or
+copy a new structure digest into the receipt. Existing installation receipts and
+certificates remain unchanged when format-18 storage is reopened.
 
 ## Compose trusted policy and independent writers
 

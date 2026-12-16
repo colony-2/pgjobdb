@@ -87,7 +87,7 @@ class EvidenceTests(NativeRunnerSimulation):
             elif argv[:3] == ['go', 'tool', 'test2json']:
                 kwargs['stdout'].write(json.dumps({'Test':'TestLocal', 'Action':'pass'})+'\n')
             elif '-test.list=.' in argv:
-                kwargs['stdout'].write('TestLocal\nTestPostgresConsumerExactWaitCommands\nTestPostgresProjectCommands\nTestPostgresOfflineMigrationCommands\n')
+                kwargs['stdout'].write('TestLocal\nTestPostgresConsumerExactWaitCommands\nTestPostgresProjectCommands\n')
             elif '-test.v=test2json' in argv:
                 observed.append(kwargs['env'])
             return 0
@@ -120,7 +120,7 @@ class EvidenceTests(NativeRunnerSimulation):
                 elif argv[1:3] == ['tool', 'test2json']:
                     kwargs['stdout'].write(json.dumps({'Test':'TestRequired', 'Action':'skip'})+'\n')
             elif '-test.list=.' in argv:
-                kwargs['stdout'].write('TestRequired\nTestPostgresConsumerExactWaitCommands\nTestPostgresProjectCommands\nTestPostgresOfflineMigrationCommands\n')
+                kwargs['stdout'].write('TestRequired\nTestPostgresConsumerExactWaitCommands\nTestPostgresProjectCommands\n')
             elif argv[0] != 'python3':
                 kwargs['stdout'].write('--- SKIP: TestRequired (0.00s)\n')
             return 0
@@ -267,13 +267,13 @@ with open({log!r}, 'w') as f:
 
 class SelectionTests(NativeRunnerSimulation):
     def test_complete_disjoint_partitions_and_nested_packages(self):
-        names = ['TestLocal', 'TestConsumerGoalsRejectBeforeHTTP', 'TestPostgresConsumerExactWaitCommands', 'TestPostgresProjectCommands', 'TestPostgresOfflineMigrationCommands']
+        names = ['TestLocal', 'TestConsumerGoalsRejectBeforeHTTP', 'TestPostgresConsumerExactWaitCommands', 'TestPostgresProjectCommands']
         free = verify.select_tests(verify.COMMAND, names, 'service_free')
         runtime = verify.select_tests(verify.COMMAND, names, 'runtime')
         self.assertEqual(set(free) | set(runtime), set(names))
         self.assertFalse(set(free) & set(runtime))
         names = ['TestPostgresRuntimeConformance', 'TestWorkflowRuntimeConformance',
-                 'TestOther'] + sorted(verify.REQUIRED_CONSUMER | verify.REQUIRED_GOALS | verify.REQUIRED_PROJECT_RUNTIME | verify.REQUIRED_RESOURCE | verify.REQUIRED_CELL_RUNTIME | verify.REQUIRED_CELL_CONFIGURATION_RUNTIME.keys())
+                 'TestOther'] + sorted(verify.REQUIRED_FORMAT18 | verify.REQUIRED_CONSUMER | verify.REQUIRED_GOALS | verify.REQUIRED_PROJECT_RUNTIME | verify.REQUIRED_RESOURCE | verify.REQUIRED_CELL_RUNTIME | verify.REQUIRED_CELL_CONFIGURATION_RUNTIME.keys())
         conf = verify.select_tests(verify.INTEGRATION, names, 'conformance')
         runtime = verify.select_tests(verify.INTEGRATION, names, 'runtime')
         self.assertEqual(set(conf) | set(runtime), set(names))
@@ -282,9 +282,9 @@ class SelectionTests(NativeRunnerSimulation):
         self.assertEqual(set(selected), set(PACKAGES)-{verify.PROJECTS, verify.PREFIX+'pkg/pgjobdb/installer'} | {verify.INTEGRATION+'/future/nested'})
         self.assertIn(verify.COMMAND, verify.select_packages(PACKAGES, 'service_free'))
 
-    def test_required_goal_and_conversion_outcomes(self):
-        for package, required in ((verify.INTEGRATION, verify.REQUIRED_CONSUMER | verify.REQUIRED_GOALS | verify.REQUIRED_PROJECT_RUNTIME | verify.REQUIRED_RESOURCE | verify.REQUIRED_CELL_RUNTIME),
-                                  (verify.PREFIX+'pkg/pgjobdb/installer', verify.REQUIRED_INSTALLER | verify.REQUIRED_RESOURCE_INSTALLER | verify.REQUIRED_ARCHIVE_INSTALLER),
+    def test_required_goal_and_installer_outcomes(self):
+        for package, required in ((verify.INTEGRATION, verify.REQUIRED_FORMAT18 | verify.REQUIRED_CONSUMER | verify.REQUIRED_GOALS | verify.REQUIRED_PROJECT_RUNTIME | verify.REQUIRED_RESOURCE | verify.REQUIRED_CELL_RUNTIME),
+                                  (verify.PREFIX+'pkg/pgjobdb/installer', verify.REQUIRED_INSTALLER),
                                   (verify.PROJECTS, verify.REQUIRED_PROJECTS),
                                   (verify.ENGINE_CONFORMANCE_PACKAGE, verify.REQUIRED_RETRY_HISTORY)):
             for omitted in required:
@@ -295,7 +295,7 @@ class SelectionTests(NativeRunnerSimulation):
                 with self.assertRaises(ValueError): verify.validate_outcomes(events, names)
             with self.assertRaises(ValueError): verify.validate_outcomes([], names)
 
-    def test_format14_regressions_require_passing_child_outcomes(self):
+    def test_native_regressions_require_passing_child_outcomes(self):
         for parent, children in {
             'TestRetainedGoalProtectionDefinitions': ['project_search_path'],
             'TestTenantConfiguration': ['reopen_and_connection_ownership'],
@@ -306,10 +306,6 @@ class SelectionTests(NativeRunnerSimulation):
             'TestResourceBackoffWorkflowPostgres': [
                 'acknowledged_local', 'acknowledged_external', 'failed_before_commit_unselected', 'lost_after_commit',
                 'cancel_resumed_wait',
-            ],
-            'TestPostgresResourceBackoffMigrationRejectsInvalidCrashData': [
-                'missing_threshold', 'null_threshold', 'zero_threshold', 'negative_threshold',
-                'negative_active_count', 'negative_archived_count',
             ],
         }.items():
             with self.subTest(parent=parent):
@@ -378,8 +374,8 @@ class SelectionTests(NativeRunnerSimulation):
                                           {'Test':name, 'Action':'skip'}],
                                          [name.split('/')[0]])
 
-    def test_required_migration_lifecycle_lease_and_configuration_cases(self):
-        for parent, children in (verify.REQUIRED_ARCHIVE_CHILDREN | verify.REQUIRED_LIFECYCLE_CHILDREN | verify.REQUIRED_LEASE_CHILDREN | verify.REQUIRED_CELL_CONFIGURATION_INSTALLER | verify.REQUIRED_CELL_CONFIGURATION_RUNTIME).items():
+    def test_required_lifecycle_and_configuration_cases(self):
+        for parent, children in (verify.REQUIRED_LIFECYCLE_CHILDREN | verify.REQUIRED_CELL_CONFIGURATION_INSTALLER | verify.REQUIRED_CELL_CONFIGURATION_RUNTIME).items():
             events = [{'Test': name, 'Action': 'pass'} for name in (parent, *(parent + '/' + child for child in children))]
             self.assertEqual(len(verify.validate_outcomes(events, [parent])), len(events))
             for index in range(1, len(events)):
@@ -403,24 +399,55 @@ class SelectionTests(NativeRunnerSimulation):
     def test_required_lease_drift_tests_cannot_be_omitted(self):
         installer = verify.PREFIX + 'pkg/pgjobdb/installer'
         for package, required, test in (
-            (installer, verify.REQUIRED_INSTALLER | verify.REQUIRED_RESOURCE_INSTALLER | verify.REQUIRED_ARCHIVE_INSTALLER,
-             'TestLeaseDefinitionDriftRejected'),
-            (installer, verify.REQUIRED_INSTALLER | verify.REQUIRED_RESOURCE_INSTALLER | verify.REQUIRED_ARCHIVE_INSTALLER,
+            (installer, verify.REQUIRED_INSTALLER,
              'TestStatusViewDriftRejected'),
             (verify.PROJECTS, verify.REQUIRED_PROJECTS, 'TestProjectSchedulerClockDrift'),
         ):
             with self.subTest(test=test), self.assertRaisesRegex(ValueError, 'missing required'):
                 verify.select_tests(package, sorted(required - {test}), 'installer')
 
+    def test_required_format18_fresh_cannot_be_missing_or_skipped(self):
+        fresh = 'TestPostgresFormat18FreshInitializeAndRun'
+        required = (verify.REQUIRED_FORMAT18 | verify.REQUIRED_CONSUMER | verify.REQUIRED_GOALS |
+                    verify.REQUIRED_PROJECT_RUNTIME | verify.REQUIRED_RESOURCE | verify.REQUIRED_CELL_RUNTIME |
+                    verify.REQUIRED_CELL_CONFIGURATION_RUNTIME.keys())
+        with self.assertRaisesRegex(ValueError, 'missing focused consumer tests'):
+            verify.select_tests(verify.INTEGRATION, sorted(required - {fresh}), 'runtime')
+        self.assertIn(fresh, verify.select_tests(verify.INTEGRATION, sorted(required), 'runtime'))
+        with self.assertRaisesRegex(ValueError, 'missing required test outcomes: ' + fresh):
+            verify.validate_outcomes([], [fresh])
+        with self.assertRaisesRegex(ValueError, 'did not pass: ' + fresh + ': skip'):
+            verify.validate_outcomes([{'Test': fresh, 'Action': 'skip'}], [fresh])
+        self.assertEqual(verify.validate_outcomes([{'Test': fresh, 'Action': 'pass'}], [fresh]), {fresh: 'pass'})
+
+    def test_required_format18_cast_refusals_cannot_be_missing_or_skipped(self):
+        parent = 'TestPostgresFormat18RejectStandaloneCastWithoutWrites'
+        required = (verify.REQUIRED_FORMAT18 | verify.REQUIRED_CONSUMER | verify.REQUIRED_GOALS |
+                    verify.REQUIRED_PROJECT_RUNTIME | verify.REQUIRED_RESOURCE | verify.REQUIRED_CELL_RUNTIME |
+                    verify.REQUIRED_CELL_CONFIGURATION_RUNTIME.keys())
+        with self.assertRaisesRegex(ValueError, 'missing focused consumer tests'):
+            verify.select_tests(verify.INTEGRATION, sorted(required - {parent}), 'runtime')
+        self.assertIn(parent, verify.select_tests(verify.INTEGRATION, sorted(required), 'runtime'))
+        cases = [parent + '/' + path for path in ('raw_bootstrap', 'installer_apply', 'public_initialize')]
+        events = [{'Test': name, 'Action': 'pass'} for name in [parent] + cases]
+        self.assertEqual(verify.validate_outcomes(events, [parent]), dict.fromkeys([parent] + cases, 'pass'))
+        for case in cases:
+            with self.subTest(case=case):
+                remaining = [event for event in events if event['Test'] != case]
+                with self.assertRaisesRegex(ValueError, 'missing required test outcomes: ' + case):
+                    verify.validate_outcomes(remaining, [parent])
+                with self.assertRaisesRegex(ValueError, 'did not pass: ' + case + ': skip'):
+                    verify.validate_outcomes(remaining + [{'Test': case, 'Action': 'skip'}], [parent])
+
     def test_required_cell_configuration_installer_parents_cannot_be_omitted(self):
         package = verify.PREFIX + 'pkg/pgjobdb/installer'
-        required = verify.REQUIRED_INSTALLER | verify.REQUIRED_RESOURCE_INSTALLER | verify.REQUIRED_ARCHIVE_INSTALLER | verify.REQUIRED_CELL_CONFIGURATION_INSTALLER.keys()
+        required = verify.REQUIRED_INSTALLER | verify.REQUIRED_CELL_CONFIGURATION_INSTALLER.keys()
         for test in verify.REQUIRED_CELL_CONFIGURATION_INSTALLER:
             with self.subTest(test=test), self.assertRaisesRegex(ValueError, 'missing required'):
                 verify.select_tests(package, sorted(required - {test}), 'installer')
 
     def test_cell_configuration_runtime_suite_is_required_and_in_the_right_lanes(self):
-        required = (verify.REQUIRED_CONSUMER | verify.REQUIRED_GOALS | verify.REQUIRED_PROJECT_RUNTIME
+        required = (verify.REQUIRED_FORMAT18 | verify.REQUIRED_CONSUMER | verify.REQUIRED_GOALS | verify.REQUIRED_PROJECT_RUNTIME
                     | verify.REQUIRED_RESOURCE | verify.REQUIRED_CELL_RUNTIME | verify.REQUIRED_CELL_CONFIGURATION_RUNTIME.keys())
         for lane in ('conformance', 'runtime'):
             selected = verify.select_tests(verify.INTEGRATION, sorted(required), lane)
@@ -441,9 +468,6 @@ class SelectionTests(NativeRunnerSimulation):
                 runs, pending = [], []
                 def command(argv, log, **kwargs):
                     if argv[:2] == ['go', 'list']: kwargs['stdout'].write(verify.INTEGRATION + '\n')
-                    elif argv[-1] in ('17-http', '17', '18'): Path(argv[-2]).touch()
-                    elif Path(argv[0]).name == 'format17-http':
-                        kwargs['stdout'].write('--- PASS: TestResourceBackoffHTTPPostgres/H08_pre_eagain_client (0.01s)\n')
                     elif argv[0] == 'go' and argv[1] in ('build', 'test'): Path(argv[argv.index('-o')+1]).touch()
                     elif argv[:2] == ['go', 'clean']: pass
                     elif '-test.list=.' in argv: kwargs['stdout'].write('\n'.join(names))
@@ -482,13 +506,7 @@ class SelectionTests(NativeRunnerSimulation):
                 binaries, stages = [], []
 
                 def command(argv, log, **kwargs):
-                    if argv[-1] in ('17-http', '17', '18'):
-                        self.assertEqual(behavior, 'runtime')
-                        Path(argv[-2]).touch()
-                    elif Path(argv[0]).name == 'format17-http':
-                        self.assertIn('clean', stages)
-                        kwargs['stdout'].write('--- PASS: TestResourceBackoffHTTPPostgres/H08_pre_eagain_client (0.01s)\n')
-                    elif argv[0] == 'python3':
+                    if argv[0] == 'python3':
                         self.assertEqual(behavior, 'service_free')
                     elif argv[:2] == ['go', 'list']:
                         kwargs['stdout'].write('\n'.join(packages) + '\n')
@@ -547,7 +565,7 @@ class SelectionTests(NativeRunnerSimulation):
                 if argv[0] == 'python3': return 1
                 if argv[:2] == ['go','list']: kwargs['stdout'].write('\n'.join(PACKAGES)+'\n')
                 elif argv[:2] == ['go','test']: Path(argv[argv.index('-o')+1]).touch()
-                elif '-test.list=.' in argv: kwargs['stdout'].write('TestLocal\nTestPostgresConsumerExactWaitCommands\nTestPostgresProjectCommands\nTestPostgresOfflineMigrationCommands\n')
+                elif '-test.list=.' in argv: kwargs['stdout'].write('TestLocal\nTestPostgresConsumerExactWaitCommands\nTestPostgresProjectCommands\n')
                 elif argv[:3] == ['go','tool','test2json']: kwargs['stdout'].write(json.dumps({'Test':'TestLocal','Action':'pass'})+'\n')
                 return 0
             with patch.dict(os.environ, ROOT=tmp, OUTBOX=tmp), patch.object(verify,'execute',side_effect=command):
@@ -568,7 +586,7 @@ class SelectionTests(NativeRunnerSimulation):
                         if phase=='compile': return 1
                         Path(argv[argv.index('-o')+1]).touch()
                     elif argv[:2]==['go','clean']: pass
-                    elif '-test.list=.' in argv: kwargs['stdout'].write('TestLocal\nTestPostgresConsumerExactWaitCommands\nTestPostgresProjectCommands\nTestPostgresOfflineMigrationCommands\n')
+                    elif '-test.list=.' in argv: kwargs['stdout'].write('TestLocal\nTestPostgresConsumerExactWaitCommands\nTestPostgresProjectCommands\n')
                     elif argv[:3]==['go','tool','test2json']: kwargs['stdout'].write(json.dumps({'Test':'TestLocal','Action':'fail'})+'\n')
                     elif phase=='launch': raise OSError('forced launch failure')
                     else: log.write('database startup failed\n'); return 1

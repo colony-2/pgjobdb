@@ -26,10 +26,10 @@ class PublicationChecks(unittest.TestCase):
         for modules in ([],[dict(valid[0],Version='wrong')],[dict(valid[0],Sum='wrong')],[dict(valid[0],Replace={'Path':'/checkout'})],valid+[{'Path':'other','Replace':{'Path':'local'}}]):
             with self.assertRaises(ValueError):accept.check_modules(modules,expected)
 
-    def test_behavior_requires_every_transport_migrated_and_no_skips(self):
-        required=['TestPublishedGoals','TestPublishedGoals/migrated']
+    def test_behavior_requires_every_transport_and_no_skips(self):
+        required=['TestPublishedGoals']
         for name in ('direct','default','signed'):
-            required += ['TestPublishedGoals/'+name,'TestPublishedGoals/'+name+'/admission','TestPublishedGoals/'+name+'/protected','TestPublishedGoals/migrated/'+name]
+            required += ['TestPublishedGoals/'+name,'TestPublishedGoals/'+name+'/admission','TestPublishedGoals/'+name+'/protected']
         required += ['TestPublishedProject'+name for name in (
             'FreshInstallationAndReopen','CatalogReceiptsAndDeletion','AdministrationAndFirstUse',
             'GuardsAndBorrowedTransactions','HistoricalAdoptionPreservesResources',

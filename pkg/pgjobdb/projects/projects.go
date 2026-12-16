@@ -87,13 +87,6 @@ func inspect(ctx context.Context, tx *sql.Tx, participants string, external []st
 	if err := projectstorage.CheckResolution(ctx, tx); err != nil {
 		return in, err
 	}
-	var version int
-	if err := tx.QueryRowContext(ctx, `SELECT format_version FROM pgjobdb.installation WHERE name='pgjobdb'`).Scan(&version); err != nil {
-		return in, err
-	}
-	if version != installer.FormatVersion {
-		return in, fmt.Errorf("project installation requires scheduler format %d, found %d; convert explicitly first", installer.FormatVersion, version)
-	}
 	if err := installer.VerifyTransaction(ctx, tx); err != nil {
 		return in, err
 	}
@@ -260,19 +253,12 @@ func initialize(ctx context.Context, db *sql.DB, participantsSHA256 string, repo
 		return Receipt{}, err
 	}
 	defer conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(hashtextextended('pgjobdb.project.initialize',0))`)
-	var occupied bool
-	if err = conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM pg_namespace WHERE nspname IN ('pgjobdb','pgjobdb_supersession')) OR EXISTS(SELECT FROM pg_class WHERE relnamespace='public'::regnamespace AND relname LIKE 'jobdb_%')`).Scan(&occupied); err != nil {
-		return Receipt{}, err
-	}
-	if occupied {
-		return Receipt{}, fmt.Errorf("initialize requires empty JobDB storage; inspect existing or partial storage explicitly")
-	}
 	if provisionServing {
 		if err = projectstorage.ValidateServingLogin(ctx, conn, options.RuntimeRole); err != nil {
 			return Receipt{}, err
 		}
 	}
-	if err = (installer.Installer{DB: db}).Apply(ctx); err != nil {
+	if err = (installer.Installer{DB: db}).Initialize(ctx); err != nil {
 		return Receipt{}, fmt.Errorf("prepare scheduler: %w", err)
 	}
 	if err = PrepareShared(ctx, db); err != nil {
@@ -288,24 +274,35 @@ func initialize(ctx context.Context, db *sql.DB, participantsSHA256 string, repo
 	return install(ctx, db, inventory, nil, report, options, provisionServing)
 }
 
-// PrepareShared is an explicit maintenance step for historical databases which
-// have never used shared stores. It refuses partial sets; it imports no identity.
+// PrepareShared prepares the shared stores for an existing format-18 scheduler.
+// It refuses partial sets and imports no identity.
 // Fence participants before calling it. Existing resource tables are untouched.
 func PrepareShared(ctx context.Context, db *sql.DB) error {
 	if err := jobdb.RequireProjectAdministration(ctx); err != nil {
 		return err
 	}
-	var count int
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace AND relname IN ('jobdb_configuration','jobdb_schemas','jobdb_chapter_stories','jobdb_chapter_chapters','jobdb_chapter_artifacts') AND relkind='r'`).Scan(&count); err != nil {
+	tx, err := begin(ctx, db, true)
+	if err != nil {
 		return err
 	}
-	if count != 0 && count != 5 {
+	defer tx.Rollback()
+	if err := installer.VerifyTransaction(ctx, tx); err != nil {
+		return err
+	}
+	var count, tables int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE relkind='r') FROM pg_class WHERE relnamespace='public'::regnamespace AND relname IN ('jobdb_configuration','jobdb_schemas','jobdb_chapter_stories','jobdb_chapter_chapters','jobdb_chapter_artifacts')`).Scan(&count, &tables); err != nil {
+		return err
+	}
+	if count != 0 && (count != 5 || tables != 5) {
 		return fmt.Errorf("partial shared storage requires diagnosis")
 	}
 	if count == 5 {
-		return nil
+		return projectstorage.VerifyShared(ctx, tx)
 	}
-	if err := projectstorage.CheckResolution(ctx, db); err != nil {
+	if err := projectstorage.CheckResolution(ctx, tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	dir, err := os.MkdirTemp("", "pgjobdb-maintenance-blobs-")
@@ -381,6 +378,9 @@ func install(ctx context.Context, db *sql.DB, in Inventory, seeds []projectcatal
 	}
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, `SET LOCAL synchronous_commit=on; SELECT pg_advisory_xact_lock(hashtextextended('pgjobdb.installation',0))`); err != nil {
+		return receipt, err
+	}
+	if err = installer.VerifyTransaction(ctx, tx); err != nil {
 		return receipt, err
 	}
 	// Retry after uncertain commit is read/verify only, including after resource

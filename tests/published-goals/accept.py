@@ -55,11 +55,10 @@ def read_objects(raw):
 
 def check_behavior(raw, exit_code):
     failures=re.findall(r'^\s*--- (?:FAIL|SKIP): (\S+)',raw,re.M)
-    required={'TestPublishedGoals','TestPublishedGoals/direct','TestPublishedGoals/default','TestPublishedGoals/signed','TestPublishedGoals/migrated'}
+    required={'TestPublishedGoals','TestPublishedGoals/direct','TestPublishedGoals/default','TestPublishedGoals/signed'}
     for name in ('direct','default','signed'):
         required.add('TestPublishedGoals/'+name+'/admission')
         required.add('TestPublishedGoals/'+name+'/protected')
-        required.add('TestPublishedGoals/migrated/'+name)
     required.update({'TestPublishedProject'+name for name in (
         'FreshInstallationAndReopen','CatalogReceiptsAndDeletion','AdministrationAndFirstUse',
         'GuardsAndBorrowedTransactions','HistoricalAdoptionPreservesResources',
@@ -100,14 +99,11 @@ def run(args):
     source = Path(__file__).resolve().parent
     prepare_harness(source, out)
     shutil.copytree(source/'cmd', out/'cmd', dirs_exist_ok=True)
-    history=out/'history';history.mkdir(exist_ok=True)
-    shutil.copyfile(source.parents[1]/'pkg/pgjobdb/installer/testdata/format11.sql',history/'format11.sql')
     with tempfile.TemporaryDirectory(prefix='pgjobdb-published-') as directory:
         scratch = Path(directory)
         scratch.chmod(0o755)
         consumer = scratch/'consumer'
         shutil.copytree(out/'cmd', consumer/'cmd')
-        shutil.copytree(history,consumer/'history')
         for path in out.glob('*_test.go'):
             shutil.copyfile(path, consumer/path.name)
         (consumer/'go.mod').write_text(f'module example.test/pgjobdb-published-acceptance\n\ngo 1.25.5\n\nrequire (\n {PG} {args.version}\n {JOB} {JOB_VERSION}\n github.com/fergusstrange/embedded-postgres v1.32.0\n github.com/lib/pq v1.10.9\n)\n')
@@ -148,7 +144,7 @@ def run(args):
             gid=65534 if os.geteuid()==0 else os.getegid()
             home=scratch/'test-home';home.mkdir();os.chown(home,uid,gid)
             testenv={k:v for k,v in env.items() if k in ('PATH','SSL_CERT_FILE','SSL_CERT_DIR')}
-            testenv.update(HOME=str(home),TMPDIR=str(home),LANG='C.UTF-8',LC_ALL='C.UTF-8',GOALS_HISTORY_FIXTURE=str(consumer/'history/format11.sql'),PGJOBDB_TEST_CLI=str(scratch/'pgjobdb-cli'))
+            testenv.update(HOME=str(home),TMPDIR=str(home),LANG='C.UTF-8',LC_ALL='C.UTF-8',PGJOBDB_TEST_CLI=str(scratch/'pgjobdb-cli'))
             drop={'user':uid,'group':gid,'extra_groups':[]} if os.geteuid()==0 else {}
             with (out/'behavior.log').open('w') as behavior:
                 done=subprocess.run([str(scratch/'accept.test'),'-test.v','-test.timeout=20m'],cwd=home,env=testenv,stdout=behavior,**drop,stderr=behavior,timeout=1230)

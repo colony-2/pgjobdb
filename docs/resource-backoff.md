@@ -43,49 +43,6 @@ use guarded clearing after diagnosing the failure.
 
 ## Existing databases
 
-Stop incompatible scheduler writers and configuration setters, back up the
-store, then explicitly inspect and convert it before starting upgraded servers:
-
-```sh
-jobdb direct check-migrate --postgres-dsn "$PGJOBDB_MIGRATION_DSN"
-jobdb direct migrate --postgres-dsn "$PGJOBDB_MIGRATION_DSN" --report-file cutover.json
-```
-
-Both commands require an explicit database flag. Migration requires a new report
-file; it never overwrites prior evidence. It fully writes and syncs staged bytes
-before database commit, then emits a separate commit confirmation containing the
-exact report digest. Staged bytes alone do not prove commit. If acknowledgment is
-uncertain, retain the file and reconcile the marker, balances, retained facts and
-exact allocated failure IDs on a fresh connection before retrying.
-
-Fresh runtimes require an explicit [project initialization](projects.md) on format 17. Startup/Apply reject formats 9–16 unchanged with
-an explicit migration error. The explicit migration composes historical 9–12
-retained-goal conversion and countdown conversion in one transaction; authentic
-13 converts directly. It captures the original threshold T before replacing any
-functions and converts each original execution count C to `max(T-C, 0)` once.
-Protected goal failures remain inert at zero. Leases, original expired identities,
-routes, payload revisions, history, waits and retained-goal protections survive.
-Writer exclusion, validation or report failure rolls back all phases. Format
-14→15 adds the nullable cell archive marker and does not change allowances,
-per-execution budgets, or lease eligibility. Reports for format 14 and later
-use `crash_budget_remaining`, not the old formula. Repeating migration on 15
-does not convert balances again. For a format-13
-store with an installed project catalog, the cutover validates its original
-fingerprint, preserves catalog and receipt bytes, and records the new fingerprint
-with the same commit. Guards cover the new retained tables. The 14→15 project
-upgrade updates structure certification without reinstalling guards or changing
-the receipt, catalog, or admission state. Use the installer for
-reapplication on project-enabled stores; standalone schema SQL refuses them to
-protect existing guards.
-
-Version-two reports preserve historical arrays and add phase path, original and
-target defaults, formula and per-tenant credit counts. Legacy inputs are available
-only when the original source was 9–12. Source 13 cannot reconstruct discarded
-secondary links. See [retained goals](retained-goals.md) for those guarantees.
-
-Formats 1–8, future formats, old pgwf, unmarked/corrupt stores, mixed old/new
-scheduler writers and downgrade remain unsupported. Upgrade every execution
-reader on a route before enabling resource checkpoints. Durable HTTP receipt
-recovery needs stable signing authority and audience; ephemeral authority
-advertises durability zero. Source publication does not establish a server or
-worker upgrade.
+Fresh runtimes require [explicit project initialization](projects.md) on format 18.
+Valid prepared format-18 databases retain their budgets and receipts on reopen.
+This release refuses unsupported storage rather than converting balances.

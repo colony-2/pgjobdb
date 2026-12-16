@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"sync"
 
@@ -30,8 +29,6 @@ type Config struct {
 	PostgresDSN string
 	// CanDeleteProject must prove complete, stable participant/external-use absence. Nil denies deletion.
 	CanDeleteProject func(context.Context, string) error
-	// Deprecated: runtime opening never converts storage. Use installer.MigrateWithReport explicitly.
-	ConversionReportWriter io.Writer
 	// ConfigurationLimits bounds tenant, cell and effective configuration; zero fields use JobDB defaults.
 	ConfigurationLimits jobdb.ConfigurationLimits
 	// SecretProvider is caller-owned; core checks the project before provider effects.

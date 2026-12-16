@@ -56,7 +56,7 @@ func fenceInstallation(ctx context.Context, tx *sql.Tx) error {
 			if table.schema == "public" {
 				return fmt.Errorf("pgjobdb: exclude project participant writers on %s: %w", name, err)
 			}
-			return fmt.Errorf("pgjobdb: exclude conversion writers on %s: %w", name, err)
+			return fmt.Errorf("pgjobdb: exclude scheduler participant writers on %s: %w", name, err)
 		}
 	}
 	after, err := participants(ctx, tx)
