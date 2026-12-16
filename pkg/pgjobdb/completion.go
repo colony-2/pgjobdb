@@ -37,19 +37,21 @@ func CompleteJob(ctx context.Context, db DB, identity LeaseIdentity, completion 
 	if err := AdmitProjectWrite(ctx, db, string(identity.TenantID)); err != nil {
 		return err
 	}
-	var completed bool
-	if err := db.QueryRowContext(ctx, `SELECT pgjobdb.complete_native_job(
+	return withSettlementHints(ctx, db, string(identity.TenantID), []string{string(identity.JobID)}, func(query DB) error {
+		var completed bool
+		if err := query.QueryRowContext(ctx, `SELECT pgjobdb.complete_native_job(
 		$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-		string(identity.TenantID), string(identity.JobID), identity.LeaseID,
-		string(identity.WorkerID), string(completion.Status),
-		nilIfBlank(completion.Detail), nilIfBlank(completion.ErrorKind),
-		optionalBool(completion.Retryable), mode, value, revision).Scan(&completed); err != nil {
-		return clientPayloadError(err)
-	}
-	if !completed {
-		return fmt.Errorf("pgjobdb: complete native job returned false")
-	}
-	return nil
+			string(identity.TenantID), string(identity.JobID), identity.LeaseID,
+			string(identity.WorkerID), string(completion.Status),
+			nilIfBlank(completion.Detail), nilIfBlank(completion.ErrorKind),
+			optionalBool(completion.Retryable), mode, value, revision).Scan(&completed); err != nil {
+			return clientPayloadError(err)
+		}
+		if !completed {
+			return fmt.Errorf("pgjobdb: complete native job returned false")
+		}
+		return nil
+	})
 }
 
 func CompleteUnheldJob(ctx context.Context, db DB, tenant TenantID, job JobID,

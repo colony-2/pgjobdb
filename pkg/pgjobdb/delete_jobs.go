@@ -76,8 +76,14 @@ func DeleteJobs(ctx context.Context, db DB, req DeleteJobsRequest) (DeleteJobsRe
 	if err = AdmitProjectWrite(ctx, db, string(req.TenantID)); err != nil {
 		return out, err
 	}
-	err = db.QueryRowContext(ctx, `SELECT matched_count,deleted_count FROM pgjobdb.delete_native_jobs($1,$2,$3,$4,$5,$6,$7)`,
-		string(req.TenantID), pq.Array(ids), cutoff, string(raw), req.All, req.DryRun, req.Now).Scan(&out.MatchedCount, &out.DeletedCount)
+	targets := ids
+	if req.DryRun {
+		targets = nil
+	}
+	err = withSettlementHints(ctx, db, string(req.TenantID), targets, func(query DB) error {
+		return query.QueryRowContext(ctx, `SELECT matched_count,deleted_count FROM pgjobdb.delete_native_jobs($1,$2,$3,$4,$5,$6,$7)`,
+			string(req.TenantID), pq.Array(ids), cutoff, string(raw), req.All, req.DryRun, req.Now).Scan(&out.MatchedCount, &out.DeletedCount)
+	})
 	if err != nil {
 		return DeleteJobsResult{}, err
 	}

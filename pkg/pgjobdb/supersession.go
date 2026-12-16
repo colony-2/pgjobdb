@@ -94,6 +94,9 @@ func cancelLinked(ctx context.Context, db DB, previous jobdb.JobKey, replacement
 	if next.Validate() != nil || previous.Validate() != nil || previous == next {
 		return "", jobdb.ErrInvalidDependency
 	}
+	targets := []string{previous.JobId}
+	capture := watchSettlement(ctx, db, previous.TenantId, targets)
+	var ready []jobdb.Route
 	err = cellTx(ctx, db, previous.TenantId, func(tx *sql.Tx, _ *cellstate.State) error {
 		if receipt != nil {
 			var intent runtimecore.HandoffIntent
@@ -122,6 +125,7 @@ func cancelLinked(ctx context.Context, db DB, previous jobdb.JobKey, replacement
 		}
 		status = jobdb.SupersedeAlreadyFinished
 		if live {
+			capture.read(ctx, tx, targets)
 			if err := CancelJob(ctx, tx, CancelJobRequest{TenantID: TenantID(previous.TenantId), JobID: JobID(previous.JobId), WorkerID: worker, Reason: reason}); err != nil {
 				return err
 			}
@@ -129,6 +133,7 @@ func cancelLinked(ctx context.Context, db DB, previous jobdb.JobKey, replacement
 				return err
 			}
 			status = jobdb.SupersedeCancelled
+			ready = capture.ready(ctx, tx)
 		} else {
 			var same bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM pgjobdb_supersession.links WHERE tenant_id=$1 AND predecessor_id=$2 AND successor_id=$3)`, previous.TenantId, previous.JobId, next.JobId).Scan(&same); err != nil {
@@ -146,5 +151,6 @@ func cancelLinked(ctx context.Context, db DB, previous jobdb.JobKey, replacement
 	if err != nil {
 		return "", err
 	}
+	capture.publish(ready)
 	return status, nil
 }

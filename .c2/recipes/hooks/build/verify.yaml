@@ -98,7 +98,7 @@ sequence:
 outputs:
   api_version: c2.build-hook/v1
   status: ${{ sequence.report.outputs.stdout }}
-  summary: Native PostgreSQL requires TestPostgresFormat18FreshInitializeAndRun, current-format reopen, no-write refusals (including dependency-free casts), guarded project maintenance, supersession, and runtime/CLI regressions. See verification.md and the per-test outcomes.
+  summary: Native PostgreSQL requires format-18 initialization and reopen, ready-work Phase A on fresh and existing format 18 in both scheduler compositions, no-write refusals, guarded project maintenance, supersession, and runtime/CLI regressions. See verification.md and the per-test outcomes.
   artifact_refs:
     service_free.json: ${{ sequence.service_free.artifacts['service_free.json'] }}
     service_free.log: ${{ sequence.service_free.artifacts['service_free.log'] }}

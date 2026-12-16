@@ -11,6 +11,7 @@ import (
 	runtimecore "github.com/colony-2/jobdb/pkg/jobdb/runtime/core"
 	"github.com/colony-2/pgjobdb/pkg/pgjobdb"
 	"github.com/colony-2/pgjobdb/pkg/pgjobdb/internal/submissiontime"
+	"github.com/colony-2/pgjobdb/pkg/pgjobdb/internal/workhint"
 )
 
 func (s Scheduler) CreateJob(ctx context.Context, req runtimecore.CreateJobRequest) (runtimecore.StoredJob, error) {
@@ -42,7 +43,7 @@ func (s Scheduler) CreateJob(ctx context.Context, req runtimecore.CreateJobReque
 	for _, id := range req.WaitForJobIDs {
 		input.WaitFor = append(input.WaitFor, pgjobdb.JobID(id))
 	}
-	if _, err := pgjobdb.SubmitJob(ctx, s.DB, input); err != nil {
+	if _, err := pgjobdb.SubmitJob(workhint.WithSource(ctx, s.Source), s.DB, input); err != nil {
 		if errors.Is(err, pgjobdb.ErrJobDeleted) {
 			return runtimecore.StoredJob{}, jobdb.ErrExecutionLeaseLost
 		}
@@ -52,7 +53,7 @@ func (s Scheduler) CreateJob(ctx context.Context, req runtimecore.CreateJobReque
 }
 
 func (s Scheduler) CancelJob(ctx context.Context, req runtimecore.CancelJobMutation) (runtimecore.StoredJob, error) {
-	if err := pgjobdb.CancelJob(ctx, s.DB, pgjobdb.CancelJobRequest{
+	if err := pgjobdb.CancelJob(workhint.WithSource(ctx, s.Source), s.DB, pgjobdb.CancelJobRequest{
 		TenantID: pgjobdb.TenantID(req.JobKey.TenantId), JobID: pgjobdb.JobID(req.JobKey.JobId),
 		WorkerID: pgjobdb.WorkerID(req.WorkerID), Reason: req.Reason, Superseded: req.Superseded,
 	}); err != nil {
@@ -63,7 +64,7 @@ func (s Scheduler) CancelJob(ctx context.Context, req runtimecore.CancelJobMutat
 
 func (s Scheduler) CompleteLease(ctx context.Context, mutation runtimecore.CompletionMutation) (runtimecore.StoredJob, error) {
 	identity := identityToPgjobdb(mutation.Identity)
-	if err := pgjobdb.CompleteJob(ctx, s.DB, identity, pgjobdb.Completion{
+	if err := pgjobdb.CompleteJob(workhint.WithSource(ctx, s.Source), s.DB, identity, pgjobdb.Completion{
 		Status: pgjobdb.CompletionStatus(mutation.Status), Detail: mutation.Detail,
 		ErrorKind: mutation.ErrorKind, Retryable: mutation.Retryable, ClientPayloadUpdate: mutation.ClientPayloadUpdate,
 	}); err != nil {

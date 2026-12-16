@@ -12,17 +12,21 @@ import (
 	"github.com/colony-2/jobdb/pkg/jobdb"
 	runtimecore "github.com/colony-2/jobdb/pkg/jobdb/runtime/core"
 	"github.com/colony-2/pgjobdb/pkg/pgjobdb"
+	"github.com/colony-2/pgjobdb/pkg/pgjobdb/internal/workhint"
 )
 
 // Scheduler adapts pgjobdb's native SQL API to JobDB's scheduler port.
 type Scheduler struct {
-	DB             *sql.DB
+	DB *sql.DB
+	*workhint.Source
 	Chapters       runtimecore.ChapterLog
 	ResourceSample func() float64
 	ResourceFault  func(string) error
 }
 
 var _ runtimecore.Scheduler = Scheduler{}
+var _ runtimecore.WorkHintSource = Scheduler{}
+var _ runtimecore.WorkHintSource = SupersessionScheduler{}
 
 func (s Scheduler) GetJob(ctx context.Context, key jobdb.JobKey) (runtimecore.StoredJob, error) {
 	detail, err := pgjobdb.GetJob(ctx, s.DB, pgjobdb.TenantID(key.TenantId), pgjobdb.JobID(key.JobId))

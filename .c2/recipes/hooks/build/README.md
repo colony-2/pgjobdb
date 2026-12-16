@@ -23,4 +23,15 @@ runtime conformance, and the remaining runtime/CLI integration suite. The
 runtime lane builds the candidate CLI and requires a passing Go test event for
 `TestPostgresFormat18FreshInitializeAndRun`, current-format reopen, and invalid
 storage refusal. A missing test, missing setup, skip, or failure is not a pass.
-The tests use only disposable fresh format-18 databases and invalid fixtures.
+The conformance lane requires explicit JobDB Phase A passes for both scheduler
+compositions on fresh and existing format 18. It archives pgjobdb revision
+`37f17a75bf35d74705fbb42d76464cb890e94ea3` and compiles the test-only
+`fixtures/ready_work_format18_test.go` against that tree's original module
+files. The hook logs the source revision and resolved JobDB dependency. This
+seeder populates isolated databases with receipts, a completed job with an
+artifact, a renewed lease and a pending dependency. The candidate must open
+as the restricted serving login, match a schema/data/artifact snapshot
+immediately after open, and read the retained completion and artifact before
+any Phase A writes. JobDB's existing schema-store constructor issues
+`CREATE TABLE IF NOT EXISTS`, which is a no-op here. No candidate installer,
+adoption or conversion runs on the existing fixtures.

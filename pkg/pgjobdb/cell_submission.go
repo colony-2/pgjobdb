@@ -9,6 +9,7 @@ import (
 	"github.com/colony-2/jobdb/pkg/jobdb"
 	"github.com/colony-2/jobdb/pkg/jobdb/runtime/cellstate"
 	"github.com/colony-2/pgjobdb/pkg/pgjobdb/internal/submissiontime"
+	"github.com/colony-2/pgjobdb/pkg/pgjobdb/internal/workhint"
 )
 
 func PrepareJob(ctx context.Context, db DB, req JobPreparation) (out PreparedJob, err error) {
@@ -129,7 +130,11 @@ func SubmitJob(ctx context.Context, db DB, req SubmitJobRequest) (out *SubmitJob
 	if err = jobdb.ValidateDependencies(req.Dependencies); err != nil {
 		return
 	}
-	err = cellTx(ctx, db, string(req.TenantID), func(tx *sql.Tx, s *cellstate.State) error {
+	var ready bool
+	source := workhint.FromContext(ctx)
+	_, owned := db.(*sql.DB)
+	tenant, route := string(req.TenantID), jobdb.Route{JobType: string(req.JobType)}
+	err = cellTx(ctx, db, tenant, func(tx *sql.Tx, s *cellstate.State) error {
 		prep := JobPreparation{Key: jobdb.JobKey{TenantId: string(req.TenantID), JobId: string(req.JobID)}, Cell: req.Cell, CellRepo: req.CellRepo, ParentJobID: string(req.Runtime.ParentJobID)}
 		var prior sql.NullString
 		var descriptor []byte
@@ -172,10 +177,15 @@ func SubmitJob(ctx context.Context, db DB, req SubmitJobRequest) (out *SubmitJob
 		if e == nil && out.Created && len(descriptor) != 0 {
 			e = publishHandoff(ctx, tx, prep.Key, descriptor)
 		}
+		if e == nil && out.Created && owned && source.Interested(tenant, route) {
+			ready = submitWorkReady(ctx, tx, tenant, string(out.JobID))
+		}
 		return e
 	})
 	if err != nil {
 		out = nil
+	} else if ready {
+		source.Publish(tenant, route)
 	}
 	return
 }

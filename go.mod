@@ -126,7 +126,7 @@ require (
 )
 
 require (
-	github.com/colony-2/jobdb v0.0.99-0.20261202035718-c3d4816850a0
+	github.com/colony-2/jobdb v0.0.99-0.20261216003404-85039a9ab108
 	github.com/spf13/cobra v1.9.1
 	github.com/xi2/xz v0.0.0-20171230120015-48954b6210f8 // indirect
 	gorm.io/gorm v1.30.0

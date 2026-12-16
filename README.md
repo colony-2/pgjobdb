@@ -80,6 +80,14 @@ text, and dependency explanations. The native scheduler exposes this path as
 [compact job lists](docs/compact-job-lists.md) for schema updates, verification,
 and query plans.
 
+Bounded `PollWork` and first-page `ListJobs` with `AvailableRoutes` can retry
+promptly on a matching submit or dependency settlement from the same runtime
+instance. Hints are tenant- and route-scoped, best effort, and sent after commit.
+Listing is advisory and does not acquire a lease. Safety polling still handles
+timed availability, missed or dropped hints, array waiters outside the bounded
+lookup, bulk deletion without a small explicit ID set, and work from other
+runtime instances. Existing format-18 storage needs no migration.
+
 JobDB supports versioned execution scopes, deferred task input construction,
 and scope-based restarts through `workflow.ExecutionWorker`. See the
 [pgjobdb integration guide](GUIDE-PGJOBDB-EXECUTION-SCOPES.md) for consumer cutover,

@@ -16,6 +16,7 @@ import (
 	runtimecore "github.com/colony-2/jobdb/pkg/jobdb/runtime/core"
 	schemapostgres "github.com/colony-2/jobdb/pkg/jobdb/schemastore/postgres"
 	"github.com/colony-2/pgjobdb/internal/cellrevision"
+	"github.com/colony-2/pgjobdb/pkg/pgjobdb/internal/workhint"
 	"github.com/colony-2/pgjobdb/pkg/pgjobdb/projects"
 	"github.com/colony-2/pgjobdb/pkg/pgjobdb/runtime/internal/chapterlog"
 	"github.com/colony-2/pgjobdb/pkg/pgjobdb/runtime/internal/projectgate"
@@ -47,6 +48,7 @@ type Runtime struct {
 	*runtimecore.Runtime
 	*runtimecore.SchemaRegistry
 	chapters           *chapterlog.Store
+	hints              *workhint.Source
 	cellConfigurations cellConfigurations
 	db                 *sql.DB
 	ownsDB             bool
@@ -117,7 +119,8 @@ func NewSQLDB(ctx context.Context, db *sql.DB, cfg Config) (*Runtime, error) {
 	}
 	admission := projectgate.Wrap(ctx, control)
 	local := cellConfigurations{db: db, projects: admission, limits: cfg.ConfigurationLimits.WithDefaults()}
-	native := runtimeadapter.Scheduler{DB: db, Chapters: chapters}
+	hints := &workhint.Source{}
+	native := runtimeadapter.Scheduler{DB: db, Chapters: chapters, Source: hints}
 	var scheduler runtimecore.Scheduler = native
 	if supersession {
 		scheduler = runtimeadapter.SupersessionScheduler{Scheduler: native}
@@ -136,7 +139,7 @@ func NewSQLDB(ctx context.Context, db *sql.DB, cfg Config) (*Runtime, error) {
 		_ = chapters.Close(ctx)
 		return nil, err
 	}
-	return &Runtime{Runtime: core, SchemaRegistry: registry, chapters: chapters, db: db, cellConfigurations: local}, nil
+	return &Runtime{Runtime: core, SchemaRegistry: registry, chapters: chapters, hints: hints, db: db, cellConfigurations: local}, nil
 }
 
 func (r *Runtime) RetireCell(ctx context.Context, req jobdb.RetireCellRequest) (jobdb.Cell, error) {
@@ -186,6 +189,7 @@ func (r *Runtime) Close(ctx context.Context) error {
 	}
 	r.close.Do(func() {
 		var errs []error
+		r.hints.Close()
 		if r.chapters != nil {
 			errs = append(errs, r.chapters.Close(ctx))
 		}

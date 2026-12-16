@@ -6,6 +6,7 @@ import (
 	"github.com/colony-2/jobdb/pkg/jobdb"
 	runtimecore "github.com/colony-2/jobdb/pkg/jobdb/runtime/core"
 	"github.com/colony-2/pgjobdb/pkg/pgjobdb"
+	"github.com/colony-2/pgjobdb/pkg/pgjobdb/internal/workhint"
 )
 
 var _ runtimecore.JobDeletionScheduler = Scheduler{}
@@ -22,7 +23,7 @@ func (s Scheduler) DeleteJobs(ctx context.Context, req runtimecore.DeleteJobsReq
 	for _, id := range req.JobIDs {
 		native.JobIDs = append(native.JobIDs, pgjobdb.JobID(id))
 	}
-	result, err := pgjobdb.DeleteJobs(ctx, s.DB, native)
+	result, err := pgjobdb.DeleteJobs(workhint.WithSource(ctx, s.Source), s.DB, native)
 	if err != nil {
 		return jobdb.DeleteJobsResponse{}, err
 	}

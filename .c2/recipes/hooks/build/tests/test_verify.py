@@ -1,5 +1,6 @@
 """Bounded evidence/failure tests, plus generation of current-candidate loader fixtures."""
 import importlib.util
+import io
 from itertools import product
 import json
 import os
@@ -23,6 +24,35 @@ spec.loader.exec_module(verify)
 PACKAGES = [verify.PROJECTS, verify.COMMAND, verify.INTEGRATION, verify.PREFIX+'pkg/pgjobdb/installer',
             verify.INTEGRATION+'/internal/jobdbtest', verify.INTEGRATION+'/internal/jobdbtest/engineconformance',
             verify.INTEGRATION+'/internal/jobdbtest/usageparity', verify.INTEGRATION+'/workflow']
+
+
+class ReadyWorkPhaseTests(unittest.TestCase):
+    def test_requires_explicit_phase_a_outcomes(self):
+        parent = verify.READY_WORK_PHASE_A
+        cases = [parent] + [parent + '/' + child for child in verify.READY_WORK_PHASE_A_CHILDREN]
+        events = [{'Test': case, 'Action': 'pass'} for case in cases]
+        self.assertEqual(set(verify.validate_outcomes(events, [parent])), set(cases))
+        for case in (parent + '/existing/supersession', parent + '/fresh/plain/dependency-settlement'):
+            missing = [event for event in events if event['Test'] != case]
+            with self.assertRaisesRegex(ValueError, 'missing required test outcomes'):
+                verify.validate_outcomes(missing, [parent])
+            for action in ('skip', 'fail'):
+                with self.assertRaisesRegex(ValueError, 'required test did not pass'):
+                    verify.validate_outcomes(missing + [{'Test': case, 'Action': action}], [parent])
+
+    def test_other_conformance_cannot_replace_phase_a(self):
+        with self.assertRaisesRegex(ValueError, 'missing required PostgreSQL ready-work Phase A'):
+            verify.select_tests(verify.INTEGRATION, ['TestOtherConformance'], 'conformance')
+
+    def test_unavailable_fixture_revision_fails_without_using_candidate_or_recipe_base(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(verify, 'execute', return_value=1) as execute:
+            result = {'commands': [], 'base': 'some-other-base'}
+            revision = '37f17a75bf35d74705fbb42d76464cb890e94ea3'
+            with self.assertRaisesRegex(RuntimeError, 'required format-18 fixture revision unavailable: ' + revision):
+                verify.build_ready_work_fixture(Path(tmp), Path(tmp), {}, result, io.StringIO())
+            execute.assert_called_once()
+            self.assertEqual(result['commands'], [['git', 'archive', '--format=tar', revision]])
+            self.assertNotIn('ready_work_fixture_revision', result)
 
 class NativeRunnerSimulation(unittest.TestCase):
     """Simulate the configured native worker for mocked runner tests."""
@@ -272,7 +302,7 @@ class SelectionTests(NativeRunnerSimulation):
         runtime = verify.select_tests(verify.COMMAND, names, 'runtime')
         self.assertEqual(set(free) | set(runtime), set(names))
         self.assertFalse(set(free) & set(runtime))
-        names = ['TestPostgresRuntimeConformance', 'TestWorkflowRuntimeConformance',
+        names = ['TestPostgresRuntimeConformance', 'TestWorkflowRuntimeConformance', verify.READY_WORK_PHASE_A,
                  'TestOther'] + sorted(verify.REQUIRED_FORMAT18 | verify.REQUIRED_CONSUMER | verify.REQUIRED_GOALS | verify.REQUIRED_PROJECT_RUNTIME | verify.REQUIRED_RESOURCE | verify.REQUIRED_CELL_RUNTIME | verify.REQUIRED_CELL_CONFIGURATION_RUNTIME.keys())
         conf = verify.select_tests(verify.INTEGRATION, names, 'conformance')
         runtime = verify.select_tests(verify.INTEGRATION, names, 'runtime')
@@ -448,7 +478,8 @@ class SelectionTests(NativeRunnerSimulation):
 
     def test_cell_configuration_runtime_suite_is_required_and_in_the_right_lanes(self):
         required = (verify.REQUIRED_FORMAT18 | verify.REQUIRED_CONSUMER | verify.REQUIRED_GOALS | verify.REQUIRED_PROJECT_RUNTIME
-                    | verify.REQUIRED_RESOURCE | verify.REQUIRED_CELL_RUNTIME | verify.REQUIRED_CELL_CONFIGURATION_RUNTIME.keys())
+                    | verify.REQUIRED_RESOURCE | verify.REQUIRED_CELL_RUNTIME | verify.REQUIRED_CELL_CONFIGURATION_RUNTIME.keys()
+                    | {verify.READY_WORK_PHASE_A})
         for lane in ('conformance', 'runtime'):
             selected = verify.select_tests(verify.INTEGRATION, sorted(required), lane)
             configuration = set(selected) & verify.REQUIRED_CELL_CONFIGURATION_RUNTIME.keys()

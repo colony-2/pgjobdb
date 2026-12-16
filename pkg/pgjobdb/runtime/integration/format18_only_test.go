@@ -72,7 +72,7 @@ func completeFormat18Job(t *testing.T, ctx context.Context, runtime *pgruntime.R
 	return handle.JobKey
 }
 
-func readFormat18Job(t *testing.T, ctx context.Context, runtime *pgruntime.Runtime, key jobdb.JobKey, content []byte) {
+func readFormat18Job(t testing.TB, ctx context.Context, runtime *pgruntime.Runtime, key jobdb.JobKey, content []byte) {
 	t.Helper()
 	job, err := runtime.GetJob(ctx, key)
 	require.NoError(t, err)
@@ -161,7 +161,7 @@ func TestPostgresFormat18ReopenWithoutWrites(t *testing.T) {
 	completeFormat18Job(t, ctx, runtime, tenant, "reopened-job", nil)
 }
 
-func format18Snapshot(t *testing.T, ctx context.Context, db *sql.DB, artifactDir string) [32]byte {
+func format18Snapshot(t testing.TB, ctx context.Context, db *sql.DB, artifactDir string) [32]byte {
 	t.Helper()
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	require.NoError(t, err)

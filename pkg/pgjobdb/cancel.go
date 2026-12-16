@@ -29,14 +29,16 @@ func CancelJob(ctx context.Context, db DB, req CancelJobRequest) error {
 	if err := AdmitProjectWrite(ctx, db, string(req.TenantID)); err != nil {
 		return err
 	}
-	var cancelled bool
-	if err := db.QueryRowContext(ctx, `SELECT pgjobdb.cancel_native_job(
+	return withSettlementHints(ctx, db, string(req.TenantID), []string{string(req.JobID)}, func(query DB) error {
+		var cancelled bool
+		if err := query.QueryRowContext(ctx, `SELECT pgjobdb.cancel_native_job(
 		$1, $2, $3, $4)`, string(req.TenantID), string(req.JobID),
-		string(req.WorkerID), nilIfBlank(req.Reason)).Scan(&cancelled); err != nil {
-		return err
-	}
-	if !cancelled {
-		return fmt.Errorf("pgjobdb: cancel native job returned false")
-	}
-	return nil
+			string(req.WorkerID), nilIfBlank(req.Reason)).Scan(&cancelled); err != nil {
+			return err
+		}
+		if !cancelled {
+			return fmt.Errorf("pgjobdb: cancel native job returned false")
+		}
+		return nil
+	})
 }

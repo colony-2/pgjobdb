@@ -10,6 +10,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 
@@ -143,6 +144,22 @@ REQUIRED_RETRY_HISTORY = {'TestGetJobRunRetryRepresentationOnDirectRuntime',
                           'TestGetJobRunRecordedRetryBackoffOnDirectRuntime'}
 
 
+READY_WORK_PHASE_A = 'TestPostgresReadyWorkPhaseAConformance'
+READY_WORK_FIXTURE_REVISION = '37f17a75bf35d74705fbb42d76464cb890e94ea3'
+READY_WORK_PHASE_A_CASES = (
+    'immediate-and-limit', 'deadline-and-server-cap', 'cancellation',
+    'submit-filters-and-competing-waiters', 'dependency-settlement',
+    'advisory-listing', 'dropped-hint-recovery', 'delayed-availability',
+    'wait-deadline', 'due-alternate',
+)
+READY_WORK_PHASE_A_CHILDREN = tuple(
+    name for storage in ('fresh', 'existing')
+    for name in (storage, *(f'{storage}/{scheduler}{suffix}'
+        for scheduler in ('plain', 'supersession')
+        for suffix in ('', *('/' + case for case in READY_WORK_PHASE_A_CASES))))
+)
+
+
 def select_packages(listing, behavior):
     if len(listing) != len(set(listing)):
         raise ValueError('duplicate package enumeration')
@@ -180,6 +197,8 @@ def select_tests(package, names, behavior):
         database = [n for n in tests if n.startswith(('TestPostgresConsumerExactWait', 'TestPostgresProject'))]
         return database if behavior == 'runtime' else [n for n in tests if n not in database]
     if package == INTEGRATION:
+        if behavior == 'conformance' and READY_WORK_PHASE_A not in tests:
+            raise ValueError('missing required PostgreSQL ready-work Phase A conformance')
         if not (REQUIRED_FORMAT18 | REQUIRED_CONSUMER | REQUIRED_GOALS | REQUIRED_PROJECT_RUNTIME | REQUIRED_RESOURCE | REQUIRED_CELL_RUNTIME | REQUIRED_CELL_CONFIGURATION_RUNTIME.keys()).issubset(tests): raise ValueError('missing focused consumer tests')
         conformance = [n for n in tests if 'Conformance' in n]
         if not conformance: raise ValueError('empty conformance test selection')
@@ -197,6 +216,8 @@ def validate_outcomes(events, chosen):
             raise ValueError('missing required resource cases: ' + ', '.join(sorted(missing_children)))
     required_regressions = {parent + '/' + child for parent, children in (REQUIRED_NATIVE_REGRESSIONS | REQUIRED_LIFECYCLE_CHILDREN | REQUIRED_CELL_CONFIGURATION_INSTALLER | REQUIRED_CELL_CONFIGURATION_RUNTIME | REQUIRED_SUPERSESSION_CHILDREN).items()
                             if parent in chosen for child in children}
+    if READY_WORK_PHASE_A in chosen:
+        required_regressions.update(READY_WORK_PHASE_A + '/' + path for path in READY_WORK_PHASE_A_CHILDREN)
     missing = (set(chosen) | required_regressions) - set(outcomes)
     if missing: raise ValueError('missing required test outcomes: ' + ', '.join(sorted(missing)))
     for name, action in outcomes.items():
@@ -314,6 +335,35 @@ def record_scratch_space(result, log, scratch, stage):
     log.flush()
 
 
+def build_ready_work_fixture(root, scratch, buildenv, result, log):
+    revision = READY_WORK_FIXTURE_REVISION
+    archive = scratch / 'ready-work-baseline.tar'
+    source = scratch / 'ready-work-baseline'
+    source.mkdir()
+    command = ['git', 'archive', '--format=tar', revision]
+    result['commands'].append(command)
+    with archive.open('wb') as output:
+        if execute(command, log, cwd=root, stdout=output):
+            raise RuntimeError('required format-18 fixture revision unavailable: ' + revision)
+    with tarfile.open(archive) as snapshot:
+        snapshot.extractall(source, filter='data')
+    fixture = 'ready_work_format18_test.go'
+    shutil.copyfile(root / '.c2/recipes/hooks/build/fixtures' / fixture,
+                    source / 'pkg/pgjobdb/runtime/integration' / fixture)
+    binary = scratch / 'seed-ready-work-format18'
+    command = ['go', 'test', '-mod=readonly', '-tags=integration', '-buildvcs=false', '-c',
+               '-o', str(binary), './pkg/pgjobdb/runtime/integration']
+    result['commands'].append(command)
+    if execute(command, log, cwd=source, env=buildenv):
+        raise RuntimeError('unchanged format-18 fixture build prerequisite failed')
+    command = ['go', 'list', '-mod=readonly', '-m', 'github.com/colony-2/jobdb']
+    result['commands'].append(command)
+    if execute(command, log, cwd=source, env=buildenv):
+        raise RuntimeError('format-18 fixture build provenance unavailable')
+    result['ready_work_fixture_revision'] = revision
+    return binary
+
+
 def run(behavior):
     out = Path(os.environ['OUTBOX']); out.mkdir(parents=True, exist_ok=True)
     root = Path(os.environ.get('ROOT', '.')).resolve()
@@ -363,6 +413,8 @@ def run(behavior):
                 result['test_locale'] = 'C.UTF-8'
                 drop = {'user': uid, 'group': gid, 'extra_groups': []} if os.geteuid() == 0 else {}
                 failed = False
+                if behavior == 'conformance':
+                    testenv['PGJOBDB_READY_WORK_FIXTURE'] = str(build_ready_work_fixture(root, scratch, buildenv, result, log))
                 if behavior == 'service_free':
                     # The managed checkout's ancestors may be private to root.
                     # Copy source, never credentials, for unprivileged hook tests.
@@ -492,9 +544,9 @@ def aggregate():
     jobdb = {'version': identity['Version'], 'revision': identity.get('Origin', {}).get('Hash'),
              'sum': identity['Sum'], 'gomodsum': identity['GoModSum']}
     if selected.get('Replace') or jobdb != {
-        'version': 'v0.0.99-0.20261202035718-c3d4816850a0',
-        'revision': 'c3d4816850a05e5ab0da1021e8f020152ecfbf4c',
-        'sum': 'h1:YVpbgMNT5ywJRm1U7G+IrNFdVv1BTkPCiL3QH2uycRg=',
+        'version': 'v0.0.99-0.20261216003404-85039a9ab108',
+        'revision': '85039a9ab108096a2e7c0971d36b9f72e21f8de6',
+        'sum': 'h1:jUjcpbf1Cg3s0zagsrU9VkCy1e/PK+N1livKhKzypww=',
         'gomodsum': 'h1:45c4NbbKzZt8uRHgWUktOoGhsTkO8ogELlfxdqXJ4Ek=',
     }:
         raise ValueError('unexpected JobDB module identity: ' + str(jobdb))

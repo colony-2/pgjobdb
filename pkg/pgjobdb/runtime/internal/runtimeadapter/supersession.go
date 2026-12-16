@@ -8,6 +8,7 @@ import (
 	"github.com/colony-2/jobdb/pkg/jobdb"
 	runtimecore "github.com/colony-2/jobdb/pkg/jobdb/runtime/core"
 	"github.com/colony-2/pgjobdb/pkg/pgjobdb"
+	"github.com/colony-2/pgjobdb/pkg/pgjobdb/internal/workhint"
 )
 
 type SupersessionScheduler struct{ Scheduler }
@@ -23,7 +24,7 @@ func (s SupersessionScheduler) VisibleJob(ctx context.Context, key jobdb.JobKey)
 }
 
 func (s SupersessionScheduler) CancelHandoff(ctx context.Context, receipt runtimecore.HandoffReceipt) (jobdb.SupersedeStatus, error) {
-	return pgjobdb.CancelHandoff(ctx, s.DB, receipt)
+	return pgjobdb.CancelHandoff(workhint.WithSource(ctx, s.Source), s.DB, receipt)
 }
 
 func (s SupersessionScheduler) GetJob(ctx context.Context, key jobdb.JobKey) (runtimecore.StoredJob, error) {
